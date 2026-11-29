@@ -303,7 +303,7 @@ router.get("/profit", async (req, res) => {
     }
     const dayKey = dayKeyMaker(typeof req.query.tz === "string" ? req.query.tz.slice(0, 60) : "Asia/Kathmandu");
 
-    const [menu, settings, bills, deliveries] = await Promise.all([
+    const [menu, settings, bills] = await Promise.all([
       loadMenu(rid),
       getSettings(rid),
       // Paid bills: paid inside the range (old bills without paidAt → their bill date)
@@ -318,16 +318,7 @@ router.get("/profit", async (req, res) => {
         .select("items subtotal discount taxableAmount tableNumber paymentMethod paidAt date")
         .limit(50000)
         .lean(),
-      // Online delivery orders that were delivered (and not refunded)
-      DeliveryOrder.find({
-        restaurantId: rid,
-        status: "Delivered",
-        paymentStatus: T({ $ne: "Refunded" }),
-        deliveredAt: T({ $gte: from, $lte: to }),
-      })
-        .select("items subTotal deliveryCharge totalAmount deliveredAt")
-        .limit(20000)
-        .lean(),
+
     ]);
 
     const book = makeBook(menu, settings);
@@ -387,8 +378,9 @@ router.get("/profit", async (req, res) => {
     };
 
     for (const b of bills) {
-      // Delivery bills made from online orders are counted from the delivery order below (no double count)
-      if (String(b.tableNumber || "").startsWith("Delivery DLV-")) continue;
+      // 🛵 Online orders count from their PAID bill too (same as the Dashboard), on the day they were paid
+      const isOnline = String(b.tableNumber || "").startsWith("Delivery DLV-");
+      if (isOnline) totals.deliveries += 1;
       const at = b.paidAt || b.date;
       const lines = Array.isArray(b.items) ? b.items : [];
       const sub = Number(b.subtotal) || lines.reduce((s, l) => s + (Number(l.total) || 0), 0);
@@ -401,20 +393,12 @@ router.get("/profit", async (req, res) => {
         const qty = Math.max(0, Number(l.quantity) || 0);
         if (!qty) continue;
         const lineTotal = Number.isFinite(Number(l.total)) ? Number(l.total) : qty * (Number(l.rate) || 0);
-        addLine({ id: null, name: l.itemName, qty, revenue: lineTotal * factor, at });
+        // online lines look like "Momo + Extra cheese" → the menu item is "Momo"
+        const name = isOnline ? String(l.itemName || "").split(" + ")[0] : l.itemName;
+        addLine({ id: null, name, qty, revenue: lineTotal * factor, at });
       }
     }
 
-    for (const d of deliveries) {
-      const sub = Number(d.subTotal) || 0;
-      const factor = sub > 0 ? clamp01(((Number(d.totalAmount) || 0) - (Number(d.deliveryCharge) || 0)) / sub) : 1;
-      totals.deliveries += 1;
-      for (const l of d.items || []) {
-        const qty = Math.max(0, Number(l.quantity) || 0);
-        if (!qty) continue;
-        addLine({ id: l.menuItemId, name: l.itemName, qty, revenue: (Number(l.lineTotal) || 0) * factor, at: d.deliveredAt });
-      }
-    }
 
     // With estimate OFF the profit only uses lines that HAVE a cost
     const base = settings.useEstimate ? totals.revenue : totals.coveredRevenue;
