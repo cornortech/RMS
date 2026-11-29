@@ -100,7 +100,10 @@ const money = (n: number) =>
   (Number.isFinite(n) ? n : 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 // Local date key YYYY-MM-DD (uses the computer's own timezone)
-const formatDate = (dateStr: string) => new Date(dateStr).toLocaleDateString("en-CA");
+// 🕔 Business day starts at 5 AM (same as the Dashboard). Sales between 12 AM and 5 AM count for the previous day.
+const DAY_START_HOUR = 5;
+const formatDate = (dateStr: string) =>
+  new Date(new Date(dateStr).getTime() - DAY_START_HOUR * 3600000).toLocaleDateString("en-CA");
 
 const formatDisplayDate = (dateStr: string) =>
   new Date(dateStr).toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });

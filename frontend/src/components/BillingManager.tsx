@@ -554,8 +554,12 @@ export default function BillingManager({
 
   // 💰 "Today" = bills PAID today (Nepal / this computer's time, not world UTC time).
   //    A pending or delivery bill made yesterday and paid today counts today. Unpaid and cancelled bills don't count.
-  const localDay = (d: Date) =>
-    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  //    🕔 Business day starts at 5 AM (same as the Dashboard): 12 AM – 5 AM still counts as the previous day.
+  const DAY_START_HOUR = 5;
+  const localDay = (raw: Date) => {
+    const d = new Date(raw.getTime() - DAY_START_HOUR * 3600000);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
   const todayStr = localDay(new Date());
   const todaysInvoices = bills.filter(
     (inv) => inv.status !== 'Cancelled' && !!inv.paidAt && localDay(new Date(inv.paidAt)) === todayStr
@@ -587,7 +591,7 @@ export default function BillingManager({
           <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-xl border border-slate-200/80 shadow-2xs">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
             <span className="text-[11px] font-bold text-slate-700">
-              {new Date().toLocaleDateString(lang === 'en' ? 'en-US' : 'ne-NP', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
+              {new Date(Date.now() - 5 * 3600000).toLocaleDateString(lang === 'en' ? 'en-US' : 'ne-NP', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' })}
             </span>
           </div>
         </div>
