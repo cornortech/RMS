@@ -40,7 +40,46 @@ interface Order {
   orderStatus: string;
   paymentStatus: string;
   createdAt: string;
+  // 💰 from the PAID bill
+  billNo?: string;
+  paymentMethod?: string;
+  subtotal?: number;
+  discount?: number;
+  vat?: number;
+  deliveryCharge?: number;
 }
+
+// 💰 TOTAL SALES = PAID bills only.
+//   • counted on the day the money came in (a pending bill made yesterday and paid today → today)
+//   • full bill amount: items − discount + VAT + delivery charge
+//   • Pending / Delivery bills count only after they are paid · cancelled bills never count
+//   • online orders count once their bill is paid
+const billsToSales = (bills: any[]): Order[] =>
+  bills
+    .filter((b) => b && b.paidAt && b.status !== "Cancelled")
+    .map((b) => ({
+      id: String(b._id || b.id),
+      _id: String(b._id || b.id),
+      restaurantId: String(b.restaurantId ?? ""),
+      customerName: b.billTo || "Walk-in",
+      tableNumber: b.tableNumber ?? "",
+      items: (b.items || []).map((i: any) => ({
+        itemName: i.itemName,
+        description: i.description,
+        itemPrice: Number(i.rate) || 0,
+        quantity: Number(i.quantity) || 0,
+      })),
+      totalAmount: Number(b.grandTotal) || 0,
+      orderStatus: `${b.paymentMethod || "Paid"} · Bill ${b.invoiceNo || ""}`,
+      paymentStatus: "Paid",
+      createdAt: b.paidAt,
+      billNo: b.invoiceNo || "",
+      paymentMethod: b.paymentMethod || "",
+      subtotal: Number(b.subtotal) || 0,
+      discount: Number(b.discount) || 0,
+      vat: Number(b.vatCollected) || 0,
+      deliveryCharge: Number(b.deliveryCharge) || 0,
+    }));
 
 interface TotalOrderProps {
   restaurantId?: string;
@@ -141,10 +180,10 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
     if (!quietReload()) setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`${API_BASE_URL}/orders`);
+      const res = await fetch(`${API_BASE_URL}/bills`); // 💰 paid bills (not orders)
       const data = await res.json();
       if (data.success) {
-        setOrders(data.data || []);
+        setOrders(billsToSales(data.data || []));
       } else {
         setError(data.message || tr("Failed to fetch orders.", "अर्डर ल्याउन सकिएन।"));
       }
@@ -218,7 +257,21 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
 
   const aggregatedItems = useMemo(() => aggregateItems(ordersForSelectedDate), [ordersForSelectedDate]);
 
-  const grandTotal = useMemo(() => aggregatedItems.reduce((sum, item) => sum + item.total, 0), [aggregatedItems]);
+  // Day totals from the bills: items − discount + VAT + delivery = what was really collected
+  const dayBreakdown = useMemo(
+    () =>
+      ordersForSelectedDate.reduce(
+        (t, o) => ({
+          subtotal: t.subtotal + (o.subtotal || 0),
+          discount: t.discount + (o.discount || 0),
+          vat: t.vat + (o.vat || 0),
+          delivery: t.delivery + (o.deliveryCharge || 0),
+        }),
+        { subtotal: 0, discount: 0, vat: 0, delivery: 0 }
+      ),
+    [ordersForSelectedDate]
+  );
+  const grandTotal = useMemo(() => ordersForSelectedDate.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0), [ordersForSelectedDate]);
 
   const totalOrdersCount = ordersForSelectedDate.length;
 
@@ -256,7 +309,11 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
         ["S.N.", "Item", "Qty", "Rate (Rs.)", "Amount (Rs.)"],
         ...items.map((it, i) => [i + 1, it.name, it.qty, it.price, it.total]),
         [],
-        ["", "TOTAL", itemsQty, "", itemsTotal],
+        ["", "ITEMS TOTAL", itemsQty, "", itemsTotal],
+        ["", "Discount", "", "", -dayOrders.reduce((t, o) => t + (o.discount || 0), 0)],
+        ["", "VAT", "", "", dayOrders.reduce((t, o) => t + (o.vat || 0), 0)],
+        ["", "Delivery charge", "", "", dayOrders.reduce((t, o) => t + (o.deliveryCharge || 0), 0)],
+        ["", "GRAND TOTAL (collected)", "", "", dayOrders.reduce((t, o) => t + (Number(o.totalAmount) || 0), 0)],
       ];
       const wsItems = XLSX.utils.aoa_to_sheet(itemRows);
       wsItems["!cols"] = [{ wch: 6 }, { wch: 34 }, { wch: 8 }, { wch: 14 }, { wch: 16 }];
@@ -708,6 +765,21 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
                     </table>
 
                     <div className="divider" style={{ borderTop: "1px dashed #000", margin: "10px 0" }} />
+
+                    {/* 💰 Items − discount + VAT + delivery = Grand Total (what was collected) */}
+                    {[
+                      ["Items total", dayBreakdown.subtotal],
+                      ["Discount", -dayBreakdown.discount],
+                      ["VAT", dayBreakdown.vat],
+                      ["Delivery charge", dayBreakdown.delivery],
+                    ]
+                      .filter(([label, v]) => label === "Items total" || Math.abs(Number(v)) > 0.004)
+                      .map(([label, v]) => (
+                        <div key={String(label)} style={{ display: "flex", justifyContent: "space-between", fontSize: "11px" }}>
+                          <span>{label}</span>
+                          <span>{Number(v) < 0 ? "-" : ""}Rs. {Math.abs(Number(v)).toFixed(2)}</span>
+                        </div>
+                      ))}
 
                     <div
                       className="total-row"

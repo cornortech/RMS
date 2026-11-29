@@ -131,6 +131,25 @@ const restaurantBillingSchema = mongoose.Schema({
     orderId: {
         type: String,
     },
+        // 🛵 Delivery rider (picked from the Delivery page riders)
+    riderId: { type: String, default: "" },
+    riderName: { type: String, default: "" },
+    riderPhone: { type: String, default: "" },
+    // ❌ Where the bill was cancelled: "Create Bill", "Pending", "Delivery" or "Paid"
+    cancelStage: { type: String, default: "" },
+    // ✏️ Every change made to the bill before it was paid (who, when, what, old → new total)
+    editedAt: { type: Date, default: null },
+    edits: {
+        type: [{
+            _id: false,
+            at: { type: Date, default: Date.now },
+            by: { type: String, default: "" },
+            note: { type: String, default: "" },
+            before: { type: Object, default: {} },
+            after: { type: Object, default: {} },
+        }],
+        default: [],
+    },
 },
 {
     timestamps: true,

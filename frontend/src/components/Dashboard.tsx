@@ -1340,36 +1340,15 @@ export default function Dashboard({ lang, setView, onViewInvoice }: DashboardPro
     }
   };
 
-    // ---- delivery earnings (delivered online orders) ----
-  const [deliveryList, setDeliveryList] = useState<{ at: string; total: number; method?: string }[]>([]);
-  const [deliveryAllTime, setDeliveryAllTime] = useState(0);
+    // 🛵 Online orders are counted from their PAID bill (with VAT), like every other bill —
+  //    not when the order is made, and not from the Delivery page.
+  const isOnlineBill = (inv: InvoiceRecord) => inv.tableNumber.startsWith('Delivery DLV-');
+  const fetchDelivery = () => {}; // (kept so the refresh code below stays the same)
 
-  const fetchDelivery = async () => {
-    try {
-      const res = await fetch(`${API_BASE}/api/delivery/earnings`);
-      const result = await res.json();
-      if (res.ok && result.success) {
-        setDeliveryList(result.data?.orders || []);
-        setDeliveryAllTime(Number(result.data?.allTime?.revenue) || 0);
-      }
-    } catch (err) {
-      console.error('Failed to load delivery earnings', err);
-    }
-  };
-
-  useEffect(() => {
-    if (!restaurantId) return;
-    fetchDelivery();
-  }, [restaurantId]);
-
-  // A bill made from a delivery kitchen ticket is already counted as delivery money
-  // Left out of revenue: online-delivery kitchen tickets (counted as delivery money)
-  // and "Delivery" bills whose money the rider has not brought back yet
-  // 💰 Revenue = PAID bills only. Pending / Due / Delivery (not collected yet) bills are left out
-  // until they are paid — then they count on the day the money came in (paidAt).
-  // Online-delivery kitchen tickets are counted as delivery money instead.
-  const countsAsRevenue = (inv: InvoiceRecord) =>
-    !!inv.paidAt && !inv.tableNumber.startsWith('Delivery DLV-');
+  // 💰 Revenue = PAID bills only (cash, wallets, split; pending / delivery bills once they are paid),
+  //    counted on the day the money came in (paidAt), at the full bill amount (with VAT + delivery charge).
+  //    Cancelled bills are never sent by the server.
+  const countsAsRevenue = (inv: InvoiceRecord) => !!inv.paidAt;
   const revenueDay = (inv: InvoiceRecord) => bizKey(new Date(inv.paidAt || inv.date));
 
   useEffect(() => {
@@ -1476,20 +1455,14 @@ export default function Dashboard({ lang, setView, onViewInvoice }: DashboardPro
       const key = revenueDay(inv);
       const cur = map.get(key) || { total: 0, count: 0, dine: 0, delivery: 0 };
       cur.total += inv.grandTotal;
-      cur.dine += inv.grandTotal;
+      if (isOnlineBill(inv)) cur.delivery += inv.grandTotal; // 🛵 online order (paid)
+      else cur.dine += inv.grandTotal;
       cur.count += 1;
       map.set(key, cur);
     });
-    // 🛵 add delivery money to the same day
-    deliveryList.forEach((d) => {
-      const key = bizKey(new Date(d.at));
-      const cur = map.get(key) || { total: 0, count: 0, dine: 0, delivery: 0 };
-      cur.total += d.total;
-      cur.delivery += d.total;
-      map.set(key, cur);
-    });
     return map;
-  }, [invoices, deliveryList]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [invoices]);
 
   // "Today" = the current business day (before 5 AM it is still yesterday)
   const startOfToday = () => {
@@ -1531,7 +1504,7 @@ export default function Dashboard({ lang, setView, onViewInvoice }: DashboardPro
     let food = 0;
     let beverage = 0;
     invoices.forEach((inv) => {
-      if (!countsAsRevenue(inv) || revenueDay(inv) !== todayKey) return;
+      if (!countsAsRevenue(inv) || isOnlineBill(inv) || revenueDay(inv) !== todayKey) return;
       const lines = inv.items || [];
       const itemsSum = lines.reduce((s, l) => s + (Number(l.totalPrice) || 0), 0);
       if (itemsSum <= 0) return;
@@ -1555,9 +1528,15 @@ export default function Dashboard({ lang, setView, onViewInvoice }: DashboardPro
 
   const dailyRevenue = todayData.total;
   const dailySalesCount = todayData.count;
-  const avgBillToday = dailySalesCount > 0 ? todayData.dine / dailySalesCount : 0;
+  const avgBillToday = dailySalesCount > 0 ? todayData.total / dailySalesCount : 0;
   const dineInAllTime = useMemo(
-    () => invoices.reduce((sum, inv) => (countsAsRevenue(inv) ? sum + inv.grandTotal : sum), 0),
+    () => invoices.reduce((sum, inv) => (countsAsRevenue(inv) && !isOnlineBill(inv) ? sum + inv.grandTotal : sum), 0),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [invoices]
+  );
+  // 🛵 online orders: their paid bills (with VAT + delivery charge)
+  const deliveryAllTime = useMemo(
+    () => invoices.reduce((sum, inv) => (countsAsRevenue(inv) && isOnlineBill(inv) ? sum + inv.grandTotal : sum), 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [invoices]
   );
@@ -1658,17 +1637,11 @@ export default function Dashboard({ lang, setView, onViewInvoice }: DashboardPro
         map.set(inv.paymentMethod, (map.get(inv.paymentMethod) || 0) + inv.grandTotal);
       }
     });
-    deliveryList.forEach((d) => {
-      if (bizKey(new Date(d.at)) >= firstKey) {
-        const label = d.method === 'Online' ? 'Delivery (Online)' : 'Delivery (COD)';
-        map.set(label, (map.get(label) || 0) + d.total);
-      }
-    });
     const list = Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
     const sum = list.reduce((s, [, v]) => s + v, 0);
     return { list, sum };
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [invoices, series, deliveryList]);
+  }, [invoices, series]);
 
   // ---- SALES BY STAFF ----
   const staffStats = useMemo(() => {

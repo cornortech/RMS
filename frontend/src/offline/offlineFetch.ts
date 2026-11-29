@@ -439,6 +439,9 @@ export function installOfflineFetch() {
     const token = localStorage.getItem('authToken');
     const headers = new Headers(init.headers);
     if (token && !headers.has('Authorization')) headers.set('Authorization', `Bearer ${token}`);
+        // ❌ Some writes must happen NOW or not at all (e.g. cancelling a bill) → never saved offline
+    const onlineOnly = headers.get('X-RMS-Online-Only') === '1';
+    headers.delete('X-RMS-Online-Only');
     const reqInit: RequestInit = { ...init, headers };
 
     const method = (init.method || (input instanceof Request ? input.method : 'GET')).toUpperCase();
@@ -449,7 +452,7 @@ export function installOfflineFetch() {
       res = await originalFetch(input, reqInit);
     } else if (method === 'GET') {
       res = await handleGet(url, path, reqInit);
-    } else if (ruleFor(method, path) && (init.body == null || typeof init.body === 'string')) {
+    } else if (!onlineOnly && ruleFor(method, path) && (init.body == null || typeof init.body === 'string')) {
       res = await handleWrite(url, method, reqInit);
     } else {
       res = await originalFetch(input, reqInit);

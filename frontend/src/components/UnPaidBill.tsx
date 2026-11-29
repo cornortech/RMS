@@ -7,12 +7,14 @@ import {
   Banknote, Smartphone, Wallet, CreditCard, Search, Sparkles,
   TrendingUp, Layers, ArrowUpDown, PartyPopper, QrCode, ArrowLeft,
   ChevronRight, Info, Plus, Minus, FileText,
-Star, Gift, Crown, Award, UserPlus, Phone, Bike, MapPin,
+Star, Gift, Crown, Award, UserPlus, Phone, Bike, MapPin, PencilLine, Ban,
 } from 'lucide-react';
 import BillQR, { WalletId } from './BillQR';
 import { printReceipt } from '../utils/printReceipt';
 import { toBS } from '../utils/nepaliDate';
 import ItemLabel, { useMenuDescriptions, pickDescription } from './ItemLabel'; // 📝 name + description
+import BillEditModal from './BillEditModal'; // ✏️ change a bill
+import { CancelBillDialog } from './BillEditor'; // ❌ cancel a bill
 
 // ==========================================
 // CONFIG
@@ -77,6 +79,10 @@ interface Bill {
   grandTotal: number;
   restaurantId: string;
   createdAt?: string;
+  riderId?: string; // 🛵 rider from the Delivery page
+  riderName?: string;
+  riderPhone?: string;
+  edits?: { at: string; by: string; note: string; before?: any; after?: any }[]; // ✏️ change history
 }
 
 interface LoyaltyMember {
@@ -356,9 +362,10 @@ interface BillSummary {
 interface GroupedPending extends BillSummary {
   key: string;
   billTo: string;
-    phone?: string;
+  phone?: string;
   address?: string;
   tableNumbers: string[];
+  riderNames: string[]; // 🛵
   earliestDate: string;
   restaurantId: string;
   restaurantName: string;
@@ -419,6 +426,7 @@ function groupPendingBills(bills: Bill[], perBill = false): GroupedPending[] {
       address: withAddress?.customerAddress || '',
       ...summary,
       tableNumbers: Array.from(new Set(groupBills.map((b) => b.tableNumber).filter((t) => t && t !== 'No Table') as string[])),
+      riderNames: Array.from(new Set(groupBills.map((b) => (b.riderName || '').trim()).filter(Boolean))),
       earliestDate: sortedByDate[0]?.date || sortedByDate[0]?.createdAt || new Date().toISOString(),
       restaurantId: groupBills[0].restaurantId,
       restaurantName: groupBills[0].restaurantName,
@@ -520,6 +528,11 @@ function PendingCustomersTable({
                       {(group.phone || group.address) && (
                         <span className="block truncate text-[11px] text-slate-500">
                           {[group.phone, group.address].filter(Boolean).join(' · ')}
+                        </span>
+                      )}
+                      {group.riderNames.length > 0 && (
+                        <span className="flex items-center gap-1 truncate text-[11px] font-semibold text-sky-700">
+                          <Bike className="h-3 w-3 shrink-0" /> {group.riderNames.join(', ')}
                         </span>
                       )}
                     </span>
@@ -624,6 +637,12 @@ function PendingGroupCard({
                 <span className="inline-flex items-center gap-0.5 rounded-md bg-purple-50 px-1.5 py-0.5 font-mono text-[10px] font-bold text-purple-700 ring-1 ring-inset ring-purple-100">
                   <Hash className="h-2.5 w-2.5" />
                   {group.tableNumbers.join(', ')}
+                </span>
+              )}
+              {group.riderNames.length > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 ring-1 ring-inset ring-sky-100">
+                  <Bike className="h-2.5 w-2.5" />
+                  {group.riderNames.join(', ')}
                 </span>
               )}
             </div>
@@ -1807,6 +1826,11 @@ function MergedBillModal({
                     Address: <span className="font-bold text-slate-900">{group.address}</span>
                   </div>
                 )}
+                                {group.riderNames.length > 0 && (
+                  <div>
+                    Rider: <span className="font-bold text-slate-900">{group.riderNames.join(', ')}</span>
+                  </div>
+                )}
                 <div>
                   {lang === 'en' ? 'Merged from' : 'बाट मर्ज गरिएको'}:{' '}
                   <span className="font-semibold text-slate-950">
@@ -2238,11 +2262,74 @@ export default function UnpaidBill({ lang = 'en' as Lang, mode = 'Pending' }: { 
     }
   };
 
+  // ✏️ Change / ❌ cancel ONE bill of the open card
+  const [editingBill, setEditingBill] = useState<Bill | null>(null);
+  const [cancellingBill, setCancellingBill] = useState<Bill | null>(null);
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelError, setCancelError] = useState('');
+  const [notice, setNotice] = useState('');
+
+  const showNotice = (text: string) => {
+    setNotice(text);
+    window.setTimeout(() => setNotice(''), 4000);
+  };
+
+  // The amounts typed for payment were for the old total → start the payment again
+  const resetPayment = () => {
+    setSelectedMethods(new Set());
+    setPaymentSplit({});
+    setQrMethod(null);
+  };
+
+  const billSaved = (updated: any) => {
+    setEditingBill(null);
+    if (updated?._id) setAllBills((prev) => prev.map((b) => (b._id === updated._id ? { ...b, ...updated } : b)));
+    resetPayment();
+    showNotice(lang === 'en' ? 'Bill updated.' : 'बिल परिवर्तन भयो।');
+    fetchBills();
+  };
+
+  const billGone = (id: string, creditNoteNo?: string) => {
+    setAllBills((prev) => prev.filter((b) => b._id !== id));
+    setPayTargetIds((prev) => prev.filter((x) => x !== id));
+    if (selectedGroup && selectedGroup.billIds.length <= 1) setSelectedKey(null); // last bill of the card → close it
+    resetPayment();
+    showNotice(
+      lang === 'en'
+        ? `Bill cancelled${creditNoteNo ? ` · credit note ${creditNoteNo}` : ''}. It is kept in Billing & VAT Audit.`
+        : `बिल रद्द भयो${creditNoteNo ? ` · क्रेडिट नोट ${creditNoteNo}` : ''}। बिलिङ र भ्याट अडिटमा राखिएको छ।`
+    );
+    fetchBills();
+  };
+
+  const confirmCancel = async (reason: string) => {
+    if (!cancellingBill) return;
+    setCancelBusy(true);
+    setCancelError('');
+    try {
+      const res = await fetch(`${BILLS_URL}/${cancellingBill._id}/cancel`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data?.success === false) throw new Error(data?.message || 'Could not cancel the bill.');
+      const id = cancellingBill._id;
+      setCancellingBill(null);
+      billGone(id, data?.data?.creditNoteNo);
+    } catch (err: any) {
+      setCancelError(navigator.onLine === false ? tr(lang, 'Cancelling a bill needs internet.', 'बिल रद्द गर्न इन्टरनेट चाहिन्छ।') : err.message || 'Could not cancel the bill.');
+    } finally {
+      setCancelBusy(false);
+    }
+  };
+
   // Escape: close the top-most layer first
   useEffect(() => {
     if (!selectedGroup && !printGroup) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
+      if (editingBill || cancellingBill) return; // those windows close themselves
       if (loyaltyOpen) setLoyaltyOpen(false);
       else if (qrMethod) setQrMethod(null);
       else if (printGroup) closeModal();
@@ -2250,7 +2337,7 @@ export default function UnpaidBill({ lang = 'en' as Lang, mode = 'Pending' }: { 
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedGroup, printGroup, qrMethod, submitting, loyaltyOpen]);
+  }, [selectedGroup, printGroup, qrMethod, submitting, loyaltyOpen, editingBill, cancellingBill]);
 
    const handleMarkPaid = async () => {
     if (!selectedGroup || !payTarget || !canMarkPaid) return;
@@ -2735,6 +2822,12 @@ export default function UnpaidBill({ lang = 'en' as Lang, mode = 'Pending' }: { 
                   <span className="rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-700">
                     {selectedGroup.billIds.length} {lang === 'en' ? 'bills merged' : 'बिल मर्ज'}
                   </span>
+                                    {selectedGroup.riderNames.length > 0 && (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 ring-1 ring-inset ring-sky-100">
+                      <Bike className="h-2.5 w-2.5" />
+                      {selectedGroup.riderNames.join(', ')}
+                    </span>
+                  )}
                   {loyaltyMember && (
                     <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 ring-1 ring-inset ring-amber-200">
                       <Star className="h-2.5 w-2.5" fill="currentColor" />
@@ -2743,6 +2836,18 @@ export default function UnpaidBill({ lang = 'en' as Lang, mode = 'Pending' }: { 
                   )}
                 </div>
               </div>
+                            {selectedGroup.bills.length === 1 && (
+                <button
+                  type="button"
+                  onClick={() => setEditingBill(selectedGroup.bills[0])}
+                  disabled={submitting}
+                  title={lang === 'en' ? 'Change items, discount, delivery or rider' : 'परिकार, छुट, डेलिभरी वा राइडर परिवर्तन'}
+                  className={`flex cursor-pointer items-center gap-1.5 rounded-xl border border-purple-200 bg-white px-3 py-2.5 text-sm font-semibold text-purple-700 transition hover:bg-purple-50 active:scale-[0.97] disabled:opacity-50 ${FOCUS}`}
+                >
+                  <PencilLine className="h-4 w-4" />
+                  <span className="hidden sm:inline">{lang === 'en' ? 'Edit bill' : 'बिल परिवर्तन'}</span>
+                </button>
+              )}
               <button
                 onClick={openPrintPreview}
                 className={`hidden cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-600 transition hover:border-purple-300 hover:text-purple-700 active:scale-[0.97] sm:flex ${FOCUS}`}
@@ -2858,37 +2963,71 @@ export default function UnpaidBill({ lang = 'en' as Lang, mode = 'Pending' }: { 
                       const qty = (b.items || []).reduce((s, i) => s + (i.quantity || 0), 0);
                       const checked = payTargetIds.includes(b._id);
                       return (
-                        <li key={b._id} className="flex items-center gap-3 px-5 py-3 transition-colors hover:bg-amber-50/40">
-                          <input
-                            type="checkbox"
-                            checked={checked}
-                            onChange={(e) =>
-                              setPayTargetIds((prev) =>
-                                e.target.checked ? [...prev, b._id] : prev.filter((id) => id !== b._id)
-                              )
-                            }
-                            className="h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-purple-600 focus:ring-purple-400"
-                            aria-label={`${lang === 'en' ? 'Include bill' : 'बिल समावेश गर्नुहोस्'} ${b.invoiceNo}`}
-                          />
-                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-50 text-amber-600 ring-1 ring-inset ring-amber-100">
-                            <Receipt className="h-4 w-4" />
-                          </span>
-                          <div className="min-w-0 flex-1">
-                            <p className="truncate font-mono text-xs font-bold text-slate-800">{b.invoiceNo}</p>
-                            <p className="truncate text-[11px] text-slate-500">
-                              {when ? new Date(when).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}
-                              {b.tableNumber && b.tableNumber !== 'No Table' ? ` · ${lang === 'en' ? 'Table' : 'टेबल'} ${b.tableNumber}` : ''}
-                              {` · ${qty} ${lang === 'en' ? 'items' : 'परिकार'}`}
-                            </p>
+                        <li key={b._id} className="px-5 py-3 transition-colors hover:bg-amber-50/40">
+                          <div className="flex items-center gap-3">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) =>
+                                setPayTargetIds((prev) =>
+                                  e.target.checked ? [...prev, b._id] : prev.filter((id) => id !== b._id)
+                                )
+                              }
+                              className="h-4 w-4 shrink-0 cursor-pointer rounded border-slate-300 text-purple-600 focus:ring-purple-400"
+                              aria-label={`${lang === 'en' ? 'Include bill' : 'बिल समावेश गर्नुहोस्'} ${b.invoiceNo}`}
+                            />
+                            <div className="min-w-0 flex-1">
+                              <p className="truncate font-mono text-xs font-bold text-slate-800">{b.invoiceNo}</p>
+                              <p className="truncate text-[11px] text-slate-500">
+                                {when ? new Date(when).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—'}
+                                {b.tableNumber && b.tableNumber !== 'No Table' ? ` · ${lang === 'en' ? 'Table' : 'टेबल'} ${b.tableNumber}` : ''}
+                                {` · ${qty} ${lang === 'en' ? 'items' : 'परिकार'}`}
+                              </p>
+                            </div>
+                            <span className="shrink-0 font-mono text-sm font-bold text-slate-900">NPR {money(b.grandTotal)}</span>
                           </div>
-                          <span className="shrink-0 font-mono text-sm font-bold text-slate-900">NPR {money(b.grandTotal)}</span>
-                          <button
-                            type="button"
-                            onClick={() => setPayTargetIds([b._id])}
-                            className="shrink-0 rounded-lg border border-purple-200 px-2.5 py-1.5 text-[11px] font-bold text-purple-700 transition hover:bg-purple-50"
-                          >
-                            {lang === 'en' ? 'Pay only this' : 'यही तिर्नुहोस्'}
-                          </button>
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-7">
+                            {b.riderName && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-700 ring-1 ring-inset ring-sky-100">
+                                <Bike className="h-3 w-3" /> {b.riderName}
+                              </span>
+                            )}
+                            {(b.edits || []).length > 0 && (
+                              <span className="rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-bold text-amber-700 ring-1 ring-inset ring-amber-200">
+                                {lang === 'en' ? 'Edited' : 'परिवर्तित'}
+                              </span>
+                            )}
+                            <span className="ml-auto flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setEditingBill(b)}
+                                disabled={submitting}
+                                aria-label={`${lang === 'en' ? 'Edit bill' : 'बिल परिवर्तन'} ${b.invoiceNo}`}
+                                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] font-bold text-slate-600 transition hover:border-purple-300 hover:bg-purple-50 hover:text-purple-700 disabled:opacity-50 ${FOCUS}`}
+                              >
+                                <PencilLine className="h-3.5 w-3.5" /> {lang === 'en' ? 'Edit' : 'परिवर्तन'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCancelError('');
+                                  setCancellingBill(b);
+                                }}
+                                disabled={submitting}
+                                aria-label={`${lang === 'en' ? 'Cancel bill' : 'बिल रद्द'} ${b.invoiceNo}`}
+                                className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border border-slate-200 px-2 py-1.5 text-[11px] font-bold text-slate-500 transition hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50 ${FOCUS}`}
+                              >
+                                <Ban className="h-3.5 w-3.5" /> {lang === 'en' ? 'Cancel' : 'रद्द'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPayTargetIds([b._id])}
+                                className="rounded-lg border border-purple-200 px-2.5 py-1.5 text-[11px] font-bold text-purple-700 transition hover:bg-purple-50"
+                              >
+                                {lang === 'en' ? 'Pay only this' : 'यही तिर्नुहोस्'}
+                              </button>
+                            </span>
+                          </div>
                         </li>
                       );
                     })}
@@ -3279,6 +3418,39 @@ export default function UnpaidBill({ lang = 'en' as Lang, mode = 'Pending' }: { 
           loyalty={receiptLoyalty}
           deliveryMode={isDeliveryMode}
         />
+      )}
+      
+      {/* ✏️ Change one bill (items, discount, delivery charge, rider) */}
+      {editingBill && (
+        <BillEditModal
+          bill={editingBill as any}
+          lang={lang}
+          onClose={() => setEditingBill(null)}
+          onSaved={billSaved}
+          onCancelled={(c) => {
+            const id = editingBill._id;
+            setEditingBill(null);
+            billGone(id, c?.creditNoteNo);
+          }}
+        />
+      )}
+
+      {/* ❌ Cancel one bill (reason needed — it stays in Billing & VAT Audit) */}
+      <CancelBillDialog
+        open={!!cancellingBill}
+        lang={lang}
+        title={cancellingBill ? `${cancellingBill.billTo} · #${cancellingBill.invoiceNo}` : ''}
+        amount={cancellingBill?.grandTotal || 0}
+        busy={cancelBusy}
+        error={cancelError}
+        onClose={() => setCancellingBill(null)}
+        onConfirm={confirmCancel}
+      />
+
+      {notice && (
+        <div role="status" className="ub-fade fixed bottom-5 left-1/2 z-[170] flex max-w-md -translate-x-1/2 items-center gap-2 rounded-xl bg-slate-900 px-4 py-3 text-sm font-semibold text-white shadow-2xl">
+          <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" /> {notice}
+        </div>
       )}
     </div>
   );

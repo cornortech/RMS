@@ -295,11 +295,15 @@ export default function OrderFloor({ lang = 'en' as Lang }: { lang?: Lang }) {
     setBillFromScreen(fromScreen);
     setBillOrder(o);
   };
-  const billClosed = (billed: boolean) => {
+  const billClosed = (billed: boolean, how?: 'cancelled') => {
     const o = billOrder;
     setBillOrder(null);
     load();
-    if (billed) {
+    if (how === 'cancelled') {
+      // ❌ Bill cancelled → the order is cancelled too and the table is free
+      flash(true, 'Bill cancelled. It is kept in Billing & VAT Audit.');
+      setStart(null);
+    } else if (billed) {
       const cooking = o && ['Pending', 'Preparing'].includes(o.orderStatus);
       flash(true, cooking ? 'Bill created. The kitchen is still cooking — the table frees itself when the food is ready.' : 'Bill created — the table is free again.');
       setStart(null);

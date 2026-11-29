@@ -29,6 +29,7 @@ const { toBS } = require("./utils/nepaliDate");
 const { deleteImage } = require("./utils/cloudinary");
 const RestaurantFeatures = require("./models/restaurantFeatures");
 const KI = require("./utils/kitchenItems"); // 🍳 item-level kitchen status
+const BE = require("./utils/billEdit"); // ✏️ edit / ❌ cancel bills, 🛵 rider on the bill
 const activity = require("./routes/activity"); // 📋 Activity & session log + auto-deactivate
 
 // 🥤 "No beverage in KOT" feature. Returns a function that says if an item is a beverage,
@@ -598,7 +599,7 @@ const M = "Manager", W = "Waiter", K = "Kitchen Staff", C = "Cashier";
 
 guard("/api/menu",   { POST: [M], PUT: [M], DELETE: [M] });
 guard("/api/orders", { POST: [M, W], PUT: [M, W, K, C], PATCH: [M, W, K, C], DELETE: [M] });
-guard("/api/bills",  { POST: [M, C], PATCH: [M, C] });
+guard("/api/bills",  { POST: [M, C], PUT: [M, C], PATCH: [M, C] });
 guard("/api/tables", { POST: [M, C], PUT: [M, W, C], DELETE: [M] });
 guard("/api/stocks", { POST: [M, K, C], PUT: [M, K, C], DELETE: [M] });
 guard("/api/loyalty", { POST: [M, C], PUT: [M, C], PATCH: [M, C], DELETE: [M] });
@@ -1295,6 +1296,41 @@ app.post("/api/bills", requireAuth, async (req, res) => {
                 ? sentDate
                 : new Date(nowMs);
 
+                        // ✏️ Items + totals are worked out on the SERVER (prices and amounts from the browser are not trusted)
+        const orderIdSent = typeof formData.orderId === "string" ? formData.orderId.trim() : "";
+        const order = mongoose.isValidObjectId(orderIdSent)
+            ? await Order.findOne({ _id: orderIdSent, restaurantId }).select("items deliveryCharge").lean()
+            : null;
+        const items = await BE.priceItems(
+            restaurantId,
+            BE.cleanItems(formData.items),
+            (order?.items || []).map((i) => ({ itemName: i.itemName, rate: i.itemPrice })),
+            !order // a bill made offline whose order is gone → keep its prices
+        );
+        const totals = BE.computeTotals({
+            items,
+            discountMode: formData.discountMode,
+            discountPercent: formData.discountPercent,
+            discount: formData.discount,
+            vatRate: formData.vatRate,
+            deliveryCharge: formData.deliveryCharge,
+        });
+
+        // ❌ "Cancel bill" in Create Bill: the bill is saved AND cancelled at once, so it shows in
+        //    Billing & VAT Audit as a cancelled bill (never hidden, never deleted)
+        const cancelOnCreate = formData.cancelBill === true;
+        const cancelReason = typeof formData.cancelReason === "string" ? formData.cancelReason.trim() : "";
+        if (cancelOnCreate && cancelReason.length < 3) {
+            return res.status(400).json({ success: false, message: "Please write the reason for cancelling." });
+        }
+
+        // 🛵 Rider (only riders of this restaurant). A rider that was deleted meanwhile is just left out.
+        let rider = { riderId: "", riderName: "", riderPhone: "" };
+        if (formData.riderId) {
+            try { rider = (await BE.findRider(restaurantId, formData.riderId)) || rider; } catch { /* no rider */ }
+        }
+        const method = cancelOnCreate ? "Pending" : getValue(formData.paymentMethod, "Cash");
+
         // 🧾 IRD: the SERVER gives the official bill number (never the browser)
         const official = await nextBillNumber(restaurantId, billDate);
 
@@ -1311,31 +1347,38 @@ app.post("/api/bills", requireAuth, async (req, res) => {
             customerPhone: cleanPhone(formData.customerPhone),
             customerAddress: cleanText(formData.customerAddress, 200),
             tableNumber: getValue(formData.tableNumber, "N/A"),
-            paymentMethod: getValue(formData.paymentMethod, "Cash"),
-            cashPaidMoney: parseNum(getValue(formData.cashPaidMoney, 0)),
-            eSewaPaidMoney: parseNum(getValue(formData.eSewaPaidMoney, 0)),
-            khaltiPaidMoney: parseNum(getValue(formData.khaltiPaidMoney, 0)),
-            fonepayPaidMoney: parseNum(getValue(formData.fonepayPaidMoney, 0)),
-                        date: billDate,
-            paidAt: isPaidMethod(getValue(formData.paymentMethod, "Cash")) ? billDate : null,
-            items: (formData.items || []).map(i => ({
-                itemName: i.itemName || "Unknown Item",
-                description: typeof i.description === "string" ? i.description.trim().slice(0, 300) : "", // 📝
-                quantity: parseNum(getValue(i.quantity, 1)),
-                rate: parseNum(getValue(i.rate, 0)),
-                total: parseNum(getValue(i.total, 0)),
-            })),
-            subtotal: parseNum(getValue(formData.subtotal, 0)),
-            discountPercent: parseNum(getValue(formData.discountPercent, 0)),
-            discount: parseNum(getValue(formData.discount, 0)),
-            vatRate: parseNum(getValue(formData.vatRate, 0)),
-            taxableAmount: parseNum(getValue(formData.taxableAmount, 0)),
-            vatCollected: parseNum(getValue(formData.vatCollected, 0)),
-            deliveryCharge: Math.min(Math.max(parseNum(getValue(formData.deliveryCharge, 0)), 0), 100000),            
-            grandTotal: parseNum(getValue(formData.grandTotal, 0)),
+            paymentMethod: method,
+            cashPaidMoney: cancelOnCreate ? 0 : Math.max(parseNum(getValue(formData.cashPaidMoney, 0)), 0),
+            eSewaPaidMoney: cancelOnCreate ? 0 : Math.max(parseNum(getValue(formData.eSewaPaidMoney, 0)), 0),
+            khaltiPaidMoney: cancelOnCreate ? 0 : Math.max(parseNum(getValue(formData.khaltiPaidMoney, 0)), 0),
+            fonepayPaidMoney: cancelOnCreate ? 0 : Math.max(parseNum(getValue(formData.fonepayPaidMoney, 0)), 0),
+            date: billDate,
+            paidAt: isPaidMethod(method) ? billDate : null,
+            items,
+            ...totals,
+            ...rider,
             restaurantId: restaurantId,
-            orderId: getValue(formData.orderId, ""),
+            orderId: orderIdSent,
         });
+
+        // ✏️ Items / delivery charge were changed on the bill → the order gets the same (all pages match)
+        if (order && !cancelOnCreate) {
+            const key = (list, price) => list.map((i) => `${String(i.itemName).trim().toLowerCase()}|${i.quantity}|${Number(i[price]) || 0}`).sort().join(";");
+            const changed = key(order.items || [], "itemPrice") !== key(items, "rate") || (Number(order.deliveryCharge) || 0) !== totals.deliveryCharge;
+            if (changed) {
+                await BE.syncOrderItems(restaurantId, orderIdSent, items, { deliveryCharge: totals.deliveryCharge })
+                    .catch((e) => console.error("⚠️ bill → order sync failed:", e.message));
+            }
+        }
+
+        if (cancelOnCreate) {
+            const cancelled = await BE.cancelBill(req.auth, newBill._id, cancelReason, { stage: "Create Bill" });
+            return res.status(201).json({
+                success: true,
+                message: `Bill ${cancelled.invoiceNo} cancelled. Credit note ${cancelled.creditNoteNo}.`,
+                data: cancelled,
+            });
+        }
 
         return res.status(201).json({
             success: true,
@@ -1343,6 +1386,9 @@ app.post("/api/bills", requireAuth, async (req, res) => {
             data: newBill
         });
     } catch (error) {
+        if (error instanceof BE.BillError) {
+            return res.status(error.status).json({ success: false, message: error.message });
+        }
         console.error("🔴 BILL WRITE CRASH:", error);
         return res.status(500).json({
             success: false,
@@ -1397,6 +1443,14 @@ app.get("/api/bills", requireAuth, async (req, res) => {
             items: bill.items,
             subtotal: bill.subtotal,
             discount: bill.discount,
+            discountPercent: bill.discountPercent || 0,
+            vatRate: bill.vatRate || 0,
+            riderId: bill.riderId || "",
+            riderName: bill.riderName || "",
+            riderPhone: bill.riderPhone || "",
+            cancelStage: bill.cancelStage || "",
+            editedAt: bill.editedAt || null,
+            edits: (bill.edits || []).slice(-20),
             taxableAmount: bill.taxableAmount,
             vatCollected: bill.vatCollected,
             deliveryCharge: bill.deliveryCharge || 0,            
@@ -1436,6 +1490,7 @@ app.patch("/api/bills/:id", requireAuth, async (req, res) => {
         // Ensure users can only update bills belonging to their restaurant (unless admin)
         const query = req.auth.isAdmin ? { _id: id } : { _id: id, restaurantId: req.auth.restaurantId };
         query.status = mongoose.trusted({ $ne: "Cancelled" }); // a cancelled bill can't be paid
+        query.paymentMethod = mongoose.trusted({ $in: BE.UNPAID }); // 🔒 a bill that is already paid can't be changed here
 
         const updatedBill = await Bill.findOneAndUpdate(
             query,
@@ -1444,7 +1499,7 @@ app.patch("/api/bills/:id", requireAuth, async (req, res) => {
         );
 
         if (!updatedBill) {
-            return res.status(404).json({ success: false, message: "Bill not found or unauthorized." });
+            return res.status(404).json({ success: false, message: "Bill not found, already paid, or cancelled." });
         }
 
         // 💰 Pending / Delivery bill just got paid → remember WHEN (only the first time)
@@ -1474,54 +1529,42 @@ app.patch("/api/bills/:id", requireAuth, async (req, res) => {
 // The bill is NEVER deleted (IRD). It is marked Cancelled, gets its own
 // credit note number, and drops out of every sales report.
 // ==========================================
-app.post("/api/bills/:id/cancel", requireAuth, requireManager, async (req, res) => {
+app.post("/api/bills/:id/cancel", requireAuth, async (req, res) => {
     try {
-        const { id } = req.params;
-        if (!mongoose.isValidObjectId(id)) {
-            return res.status(400).json({ success: false, message: "Invalid bill." });
-        }
-        const reason = typeof req.body?.reason === "string" ? req.body.reason.trim().slice(0, 200) : "";
-        if (reason.length < 3) {
-            return res.status(400).json({ success: false, message: "Please write the reason for cancelling." });
-        }
-
-        const now = new Date();
-        const who = req.auth.isAdmin ? "Admin" : `${req.auth.role || "Staff"}${req.auth.sid ? ` (${String(req.auth.sid).slice(-6)})` : ""}`;
-
-        // Step 1 - claim the bill in ONE step, so two clicks can't cancel it twice
-        const bill = await Bill.findOneAndUpdate(
-            { _id: id, restaurantId: req.auth.restaurantId, status: mongoose.trusted({ $ne: "Cancelled" }) },
-            { $set: { status: "Cancelled", cancelReason: reason, cancelledBy: who, cancelledAt: now, cancelledDateBS: toBS(now) } },
-            { new: true }
-        );
-        if (!bill) {
-            const exists = await Bill.exists({ _id: id, restaurantId: req.auth.restaurantId });
-            return res.status(exists ? 400 : 404).json({
-                success: false,
-                message: exists ? "This bill is already cancelled." : "Bill not found.",
-            });
-        }
-
-        // Step 2 - its own credit note number
-        bill.creditNoteNo = await nextCreditNoteNumber(req.auth.restaurantId, now);
-        await bill.save();
-
-        // Step 3 - the order behind it no longer counts as a sale
-        if (bill.orderId && mongoose.isValidObjectId(bill.orderId)) {
-            await Order.updateOne(
-                { _id: bill.orderId, restaurantId: req.auth.restaurantId },
-                { $set: { paymentStatus: "Refunded" } }
-            );
-        }
-
+        // Manager / Admin: any bill · Cashier: only bills that are not paid yet (Pending / Delivery)
+        const bill = await BE.cancelBill(req.auth, req.params.id, req.body?.reason);
         return res.json({
             success: true,
             message: `Bill ${bill.invoiceNo} cancelled. Credit note ${bill.creditNoteNo}.`,
             data: bill,
         });
     } catch (error) {
+        if (error instanceof BE.BillError) {
+            return res.status(error.status).json({ success: false, message: error.message });
+        }
         console.error("🔴 BILL CANCEL CRASH:", error);
         return res.status(500).json({ success: false, message: "Could not cancel the bill." });
+    }
+});
+
+// ==========================================
+// ✏️ CHANGE A PENDING / DELIVERY BILL (before it is paid)
+//   PUT /api/bills/:id/items
+//   body: { items:[{itemName, quantity, rate, description}], discountMode, discountPercent,
+//           discount, deliveryCharge, riderId }
+//   The server checks prices, works out the totals, saves who changed what,
+//   and changes the order too. Paid / cancelled bills can't be changed.
+// ==========================================
+app.put("/api/bills/:id/items", requireAuth, async (req, res) => {
+    try {
+        const { bill, changed } = await BE.editBill(req);
+        return res.json({ success: true, changed, message: changed ? "Bill updated." : "Nothing was changed.", data: bill });
+    } catch (error) {
+        if (error instanceof BE.BillError) {
+            return res.status(error.status).json({ success: false, message: error.message });
+        }
+        console.error("🔴 BILL EDIT CRASH:", error);
+        return res.status(500).json({ success: false, message: "Could not change the bill." });
     }
 });
 

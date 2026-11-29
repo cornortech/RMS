@@ -8,12 +8,13 @@ import {
   ClipboardList, ShoppingBag, PlusCircle, Percent, Clock, Search,
   Sparkles, TrendingUp, Layers, ArrowUpDown, PartyPopper, StickyNote,
   Timer, QrCode, ArrowLeft, ChevronRight, Info, Plus, Minus,
-Star, Gift, Crown, Award, UserPlus, Phone, Users, User, UserPen, Bike, MapPin,
+Star, Gift, Crown, Award, UserPlus, Phone, Users, User, UserPen, Bike, MapPin, Ban, PencilLine,
 } from 'lucide-react';
 import { printReceipt } from '../utils/printReceipt';
 
 import { toBS } from '../utils/nepaliDate';
 import ItemLabel, { useMenuDescriptions, pickDescription } from './ItemLabel'; // 📝 name + description
+import { BillItemsEditor, CancelBillDialog, RiderPicker } from './BillEditor'; // ✏️ change items · ❌ cancel · 🛵 rider
 
 // ==========================================
 // CONFIG
@@ -1689,6 +1690,12 @@ function BillModal({ bill, lang, onClose, preview = false }: { bill: any; lang: 
                       <span>{bill.tableNumber}</span>
                     </div>
                   )}
+                  {bill.riderName && (
+                    <div className="flex justify-between gap-2">
+                      <span className="shrink-0">Rider:</span>
+                      <span className="text-right">{bill.riderName}{bill.riderPhone ? ` (${bill.riderPhone})` : ''}</span>
+                    </div>
+                  )}
                   <div className="flex justify-between">
                     <span>Payment:</span>
                     <span>{bill.paymentMethod === 'Delivery' ? 'Delivery - TO COLLECT' : bill.paymentMethod}</span>
@@ -1819,7 +1826,7 @@ export default function CreateBill({
 }: {
   lang?: Lang;
   embedOrder?: any; // 🍽️ opened from Create Order → bill THIS order straight away
-  onEmbedClose?: (billed: boolean) => void; // called when the bill window closes
+  onEmbedClose?: (billed: boolean, how?: 'cancelled') => void; // called when the bill window closes
 }) {
   const menuDesc = useMenuDescriptions(); // 📝 description for old orders
   const user = getLoggedInUser();
@@ -1847,6 +1854,15 @@ export default function CreateBill({
     // 🛵 Delivery charge added on top of the bill (any payment method)
   const [deliveryCharge, setDeliveryCharge] = useState<number>(0);
   const [markAsPending, setMarkAsPending] = useState(false);
+    // 🛵 Rider for a delivery bill (from the Delivery page riders)
+  const [riderId, setRiderId] = useState('');
+  const [riderName, setRiderName] = useState('');
+  // ✏️ Items changed on the bill (null = same as the order)
+  const [editItems, setEditItems] = useState<BillItem[] | null>(null);
+  // ❌ Cancel the whole bill
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelBusy, setCancelBusy] = useState(false);
+  const [cancelError, setCancelError] = useState('');
 
   // Discount can be entered as % OR flat Rs — the two inputs stay in sync.
   const [discountPercent, setDiscountPercent] = useState<number>(0);
@@ -1886,10 +1902,12 @@ export default function CreateBill({
   // 🍽️ Opened from Create Order: show this order's bill at once, and go back when it closes
   const embedOpened = useRef(false);
   const embedBilled = useRef(false);
+  const embedCancelled = useRef(false); // ❌ the bill was cancelled (not paid)
   useEffect(() => {
     if (!embedOrder) return;
     embedOpened.current = true;
     embedBilled.current = false;
+    embedCancelled.current = false;
     setSelectedOrder(embedOrder);
   }, [embedOrder]);
   const embedShown = useRef(false);
@@ -1900,7 +1918,7 @@ export default function CreateBill({
     if (embedShown.current && !selectedOrder && !createdBill) {
       embedOpened.current = false;
       embedShown.current = false;
-      onEmbedClose?.(embedBilled.current);
+      onEmbedClose?.(embedBilled.current || embedCancelled.current, embedCancelled.current ? 'cancelled' : undefined);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedOrder, createdBill]);
@@ -2033,6 +2051,11 @@ export default function CreateBill({
     setLoyaltyOpen(false);
     setLoyaltyMember(null);
     setLoyaltyPoints(0);
+    setEditItems(null);
+    setRiderId('');
+    setRiderName('');
+    setCancelOpen(false);
+    setCancelError('');
   }, [selectedOrder?._id]);
 
   // Lock page scroll while the billing window is open
@@ -2102,7 +2125,7 @@ export default function CreateBill({
     : '';
 
   // ---------- Bill maths ----------
-  const billItems: BillItem[] = useMemo(() => {
+  const orderItems: BillItem[] = useMemo(() => {
     if (!selectedOrder) return [];
     return (selectedOrder.items || []).map((i) => ({
       itemName: i.itemName,
@@ -2112,6 +2135,11 @@ export default function CreateBill({
       total: i.itemPrice * i.quantity,
     }));
   }, [selectedOrder, menuDesc]);
+
+    // ✏️ What goes on the bill: the changed items, or the order's items
+  const billItems: BillItem[] = editItems ?? orderItems;
+  // 🛵 Online delivery orders are changed from the Delivery page, not here
+  const isOnlineOrder = !!selectedOrder && String(selectedOrder.tableNumber || '').startsWith('Delivery DLV-');
 
   const subtotal = useMemo(() => billItems.reduce((s, i) => s + i.total, 0), [billItems]);
 
@@ -2154,6 +2182,7 @@ export default function CreateBill({
   const canCreateBill =
     !!selectedOrder &&
     !submitting &&
+    billItems.length > 0 &&
     (markAsPending || markAsDelivery || (selectedMethods.size > 0 && isFullyPaid));
 
   // ---------- Handlers ----------
@@ -2292,6 +2321,11 @@ export default function CreateBill({
     setLoyaltyOpen(false);
     setLoyaltyMember(null);
     setLoyaltyPoints(0);
+    setEditItems(null);
+    setRiderId('');
+    setRiderName('');
+    setCancelOpen(false);
+    setCancelError('');
   };
 
   // Escape: close loyalty first, then QR, then the billing window
@@ -2322,6 +2356,7 @@ export default function CreateBill({
       customerPhone: (markAsDelivery ? deliveryPhone : selectedOrder.customerPhone || '').trim(),
       customerAddress: (markAsDelivery ? deliveryAddress : selectedOrder.customerAddress || '').trim(),
       tableNumber: selectedOrder.tableNumber || NO_TABLE_LABEL,
+      riderName: markAsDelivery ? riderName : '',
       paymentMethod: lang === 'en' ? 'Not paid yet' : 'भुक्तानी बाँकी',
       date: new Date().toISOString(),
       items: billItems,
@@ -2374,6 +2409,7 @@ export default function CreateBill({
       date: new Date().toISOString(),
       items: billItems,
       subtotal,
+      discountMode,
       discountPercent: Number(safeDiscountPercent.toFixed(2)),
       discount: discountAmount,
       vatRate: hasVat ? safeVatRate : 0,
@@ -2383,6 +2419,8 @@ export default function CreateBill({
       grandTotal,
       restaurantId,
       orderId: selectedOrder._id,
+      riderId: isDelivery ? riderId : '',
+      riderName: isDelivery ? riderName : '',
       loyaltyMemberId: pointsToAdd > 0 ? member?._id ?? null : null,
       loyaltyCustomerPhone: pointsToAdd > 0 ? member?.customerPhone ?? null : null,
       loyaltyPointsEarned: pointsToAdd,
@@ -2467,6 +2505,58 @@ export default function CreateBill({
       window.setTimeout(() => setError(''), 6000);
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  
+  // ❌ Cancel the whole bill. It is saved as a CANCELLED bill (credit note) so it shows in
+  //    Billing & VAT Audit, and the order leaves Create Bill.
+  const handleCancelBill = async (reason: string) => {
+    if (!selectedOrder || cancelBusy) return;
+    setCancelBusy(true);
+    setCancelError('');
+    try {
+      const res = await fetch(BILLS_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-RMS-Online-Only': '1' }, // never saved offline
+        body: JSON.stringify({
+          restaurantName,
+          location: restaurantLocation,
+          panOrVat: restaurantPanOrVat,
+          invoiceNo: `INV-${Date.now()}`,
+          billTo: finalBillTo,
+          customerPhone: (markAsDelivery ? deliveryPhone : selectedOrder.customerPhone || '').trim(),
+          customerAddress: (markAsDelivery ? deliveryAddress : selectedOrder.customerAddress || '').trim(),
+          tableNumber: selectedOrder.tableNumber || NO_TABLE_LABEL,
+          date: new Date().toISOString(),
+          items: billItems.length ? billItems : orderItems,
+          discountMode,
+          discountPercent: Number(safeDiscountPercent.toFixed(2)),
+          discount: discountAmount,
+          vatRate: hasVat ? safeVatRate : 0,
+          deliveryCharge: safeDeliveryCharge,
+          orderId: selectedOrder._id,
+          riderId: markAsDelivery ? riderId : '',
+          cancelBill: true,
+          cancelReason: reason,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.success) throw new Error(data?.message || 'Could not cancel the bill.');
+      setServedOrders((prev) => prev.filter((o) => o._id !== selectedOrder._id));
+      setCancelOpen(false);
+      embedCancelled.current = true; // opened from Tables & Orders → go back to the board
+      resetBuilder();
+      showToast(
+        lang === 'en'
+          ? `Bill cancelled${data.data?.creditNoteNo ? ` · credit note ${data.data.creditNoteNo}` : ''}.`
+          : `बिल रद्द भयो${data.data?.creditNoteNo ? ` · क्रेडिट नोट ${data.data.creditNoteNo}` : ''}।`,
+        'success'
+      );
+    } catch (err: any) {
+      setCancelError(navigator.onLine === false ? tr(lang, 'Cancelling a bill needs internet.', 'बिल रद्द गर्न इन्टरनेट चाहिन्छ।') : err.message || 'Could not cancel the bill.');
+    } finally {
+      setCancelBusy(false);
     }
   };
 
@@ -2893,7 +2983,20 @@ export default function CreateBill({
                   )}
                 </div>
               </div>
-                            <button
+              <button
+                type="button"
+                onClick={() => {
+                  setCancelError('');
+                  setCancelOpen(true);
+                }}
+                disabled={submitting}
+                title={lang === 'en' ? 'Cancel the whole bill' : 'पूरै बिल रद्द गर्नुहोस्'}
+                className={`flex cursor-pointer items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2.5 text-sm font-semibold text-rose-600 transition hover:bg-rose-50 active:scale-[0.97] disabled:opacity-50 ${FOCUS}`}
+              >
+                <Ban className="h-4 w-4" />
+                <span className="hidden sm:inline">{lang === 'en' ? 'Cancel bill' : 'बिल रद्द'}</span>
+              </button>
+              <button
                 onClick={openBillPreview}
                 disabled={submitting || billItems.length === 0}
                 className={`hidden cursor-pointer items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm font-semibold text-slate-600 transition hover:border-purple-300 hover:text-purple-700 active:scale-[0.97] disabled:opacity-50 sm:flex ${FOCUS}`}
@@ -3000,7 +3103,7 @@ export default function CreateBill({
 
                 {/* Items — grows to fill height */}
                 <section
-                  className={`${CARD} flex min-h-[320px] flex-col overflow-hidden lg:flex-1`}
+                  className={`${CARD} flex min-h-[320px] shrink-0 grow flex-col overflow-hidden`}
                   aria-labelledby="bill-items-title"
                 >
                   <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-5 py-4">
@@ -3012,33 +3115,27 @@ export default function CreateBill({
                       {totalQty} {lang === 'en' ? 'qty' : 'मात्रा'}
                     </span>
                   </div>
-                  <div className="cb-scroll min-h-0 flex-1 overflow-auto">
-                    <table className="w-full text-sm">
-                      <thead className="sticky top-0 z-10 bg-slate-50 text-[11px] uppercase tracking-wider text-slate-500">
-                        <tr>
-                          <th scope="col" className="px-5 py-3 text-left font-semibold">{lang === 'en' ? 'Item' : 'परिकार'}</th>
-                          <th scope="col" className="px-3 py-3 text-center font-semibold">{lang === 'en' ? 'Qty' : 'मात्रा'}</th>
-                          <th scope="col" className="px-3 py-3 text-right font-semibold">{lang === 'en' ? 'Rate' : 'दर'}</th>
-                          <th scope="col" className="px-5 py-3 text-right font-semibold">{lang === 'en' ? 'Total' : 'जम्मा'}</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-slate-100">
-                        {billItems.map((item, idx) => (
-                          <tr key={idx} className="transition-colors hover:bg-purple-50/40">
-                            <td className="px-5 py-3.5">
-                              <ItemLabel name={item.itemName} desc={item.description} />
-                            </td>
-                            <td className="px-3 py-3.5 text-center">
-                              <span className="rounded-lg bg-purple-50 px-2.5 py-1 font-mono text-xs font-bold text-purple-700">
-                                {item.quantity}
-                              </span>
-                            </td>
-                            <td className="px-3 py-3.5 text-right font-mono text-slate-500">{money(item.rate)}</td>
-                            <td className="px-5 py-3.5 text-right font-mono font-bold text-slate-900">{money(item.total)}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                  {/* ✏️ Change items: − / + / remove / add from the menu */}
+                  {isOnlineOrder && (
+                    <p className="mx-4 mt-3 flex items-start gap-2 rounded-xl bg-sky-50 px-3 py-2 text-xs font-semibold text-sky-800 ring-1 ring-inset ring-sky-200">
+                      <Info className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      {tr(lang, 'Online delivery order — change its items from the Delivery page.', 'अनलाइन डेलिभरी अर्डर — परिकार डेलिभरी पेजबाट परिवर्तन गर्नुहोस्।')}
+                    </p>
+                  )}
+                  {editItems && !isOnlineOrder && (
+                    <p className="mx-4 mt-3 flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 ring-1 ring-inset ring-amber-200">
+                      <PencilLine className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                      {tr(lang, 'Items changed. The order will be updated too when you create the bill.', 'परिकार परिवर्तन भयो। बिल बनाउँदा अर्डर पनि परिवर्तन हुन्छ।')}
+                    </p>
+                  )}
+                  <div className="flex flex-1 flex-col">
+                    <BillItemsEditor
+                      items={billItems}
+                      onChange={(next) => setEditItems(next as BillItem[])}
+                      originalItems={orderItems}
+                      lang={lang}
+                      disabled={submitting || isOnlineOrder}
+                    />
                   </div>
                   <div className="flex shrink-0 items-center justify-between border-t border-slate-100 bg-slate-50/70 px-5 py-3.5">
                     <span className="text-sm font-bold text-slate-500">{lang === 'en' ? 'Subtotal' : 'उप-जम्मा'}</span>
@@ -3531,6 +3628,22 @@ export default function CreateBill({
                           className="w-full rounded-xl border border-slate-200 bg-white py-3 pl-10 pr-3 text-sm font-semibold text-slate-900 outline-none transition placeholder:font-normal placeholder:text-slate-400 focus:border-sky-400 focus:ring-4 focus:ring-sky-400/20"
                         />
                       </div>
+                                            {/* 🛵 Rider — picked from the riders on the Delivery page */}
+                      <div className="space-y-1.5 pt-1">
+                        <p className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                          <Bike className="h-3.5 w-3.5 text-sky-600" />
+                          {tr(lang, 'Delivery rider', 'डेलिभरी राइडर')}
+                        </p>
+                        <RiderPicker
+                          value={riderId}
+                          onChange={(r) => {
+                            setRiderId(r?._id || '');
+                            setRiderName(r?.name || '');
+                          }}
+                          lang={lang}
+                          disabled={submitting}
+                        />
+                      </div>
                     </section>
                   )}
 
@@ -3611,6 +3724,19 @@ export default function CreateBill({
           onConfirm={handleLoyaltyConfirm}
         />
       )}
+
+      
+      {/* ❌ Cancel the whole bill (reason needed) */}
+      <CancelBillDialog
+        open={cancelOpen && !!selectedOrder}
+        lang={lang}
+        title={finalBillTo}
+        amount={grandTotal}
+        busy={cancelBusy}
+        error={cancelError}
+        onClose={() => setCancelOpen(false)}
+        onConfirm={handleCancelBill}
+      />
 
       {/* Printable bill modal, opened right after a bill is created */}
       {createdBill && <BillModal bill={createdBill} lang={lang} onClose={() => setCreatedBill(null)} />}

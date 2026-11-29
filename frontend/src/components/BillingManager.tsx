@@ -16,8 +16,13 @@ import {
   ShieldCheck,
   Wallet,
   Sparkles,
-  CheckCircle2
+  CheckCircle2,
+  Ban,
+  Bike,
+  History,
+  PencilLine
 } from 'lucide-react';
+import { CancelBillDialog } from './BillEditor'; // ❌ cancel with a reason
 import { Sale, Customer } from '../types';
 import { TRANSLATIONS } from '../translations';
 import { printReceipt } from '../utils/printReceipt';
@@ -69,6 +74,7 @@ interface RawBill {
   khaltiPaidMoney?: number;
 fonepayPaidMoney?: number;
   date: string;
+  paidAt?: string | null; // 💰 when the money came in (empty = not paid yet)
   items: RawBillItem[];
   subtotal: number;
   discount: number;
@@ -85,7 +91,14 @@ fonepayPaidMoney?: number;
   cancelReason?: string;
   cancelledBy?: string;
   cancelledDateBS?: string;
+  cancelStage?: string; // where it was cancelled: Create Bill / Pending / Delivery / Paid
+  // 🛵 rider · ✏️ changes made before it was paid
+  riderName?: string;
+  riderPhone?: string;
+  edits?: { at: string; by: string; note: string; before?: any; after?: any }[];
 }
+
+const UNPAID_METHODS = ['Pending', 'Delivery', 'Due'];
 
 function money(n: number): string {
   return (Number.isFinite(n) ? n : 0).toFixed(2);
@@ -133,33 +146,29 @@ function InvoiceModal({
 }) {
   // 🧾 Cancel a bill with a credit note (Manager only - the server checks this too)
   const isCancelled = bill.status === 'Cancelled';
-  const isManager = localStorage.getItem('staffRole') === 'Manager';
+  // Manager: any bill · Cashier: only bills that are not paid yet (the server checks this too)
+  const staffRole = localStorage.getItem('staffRole') || '';
+  const isManager = staffRole === 'Manager' || (staffRole === 'Cashier' && UNPAID_METHODS.includes(bill.paymentMethod));
   const [cancelling, setCancelling] = useState(false);
+  const [cancelOpen, setCancelOpen] = useState(false);
+  const [cancelError, setCancelError] = useState('');
+  const [showEdits, setShowEdits] = useState(false);
 
-  const cancelBill = async () => {
-    const reason = window.prompt(
-      lang === 'en'
-        ? `Cancel bill ${bill.invoiceNo}?\n\nThe bill is NOT deleted. It gets a credit note and is removed from sales totals.\n\nWrite the reason:`
-        : `बिल ${bill.invoiceNo} रद्द गर्ने?\n\nकारण लेख्नुहोस्:`
-    );
-    if (reason === null) return;
-    if (reason.trim().length < 3) {
-      alert(lang === 'en' ? 'Please write a reason (at least 3 letters).' : 'कृपया कारण लेख्नुहोस्।');
-      return;
-    }
+  const cancelBill = async (reason: string) => {
     setCancelling(true);
+    setCancelError('');
     try {
       const res = await fetch(`${BILLS_URL}/${bill._id || bill.id}/cancel`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ reason: reason.trim() }),
+        body: JSON.stringify({ reason }),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data.success) throw new Error(data.message || 'Could not cancel the bill.');
-      alert(data.message);
+      setCancelOpen(false);
       onCancelled();
     } catch (err: any) {
-      alert(err.message || 'Could not cancel the bill.');
+      setCancelError(err.message || 'Could not cancel the bill.');
     } finally {
       setCancelling(false);
     }
@@ -174,10 +183,10 @@ function InvoiceModal({
 
   // Escape closes the modal.
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !cancelOpen && onClose();
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, [onClose, cancelOpen]);
 
   // Lock page scroll while the modal is open.
   useEffect(() => {
@@ -291,6 +300,12 @@ function InvoiceModal({
                     <span>{bill.tableNumber}</span>
                   </div>
                 )}
+                {bill.riderName && (
+                  <div className="flex justify-between gap-2">
+                    <span className="shrink-0">Rider:</span>
+                    <span className="text-right">{bill.riderName}{bill.riderPhone ? ` (${bill.riderPhone})` : ''}</span>
+                  </div>
+                )}
                 <div className="flex justify-between">
                   <span>Payment:</span>
                   <span>{bill.paymentMethod}</span>
@@ -372,10 +387,40 @@ function InvoiceModal({
           </div>
 
           {isCancelled && (
-            <div className="relative z-10 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-              <b>Cancelled</b> · Credit note <span className="font-mono">{bill.creditNoteNo}</span>
-              {bill.cancelReason && <div>Reason: {bill.cancelReason}</div>}
-              {bill.cancelledBy && <div>By: {bill.cancelledBy}</div>}
+            <div className="relative z-10 flex flex-shrink-0 items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2.5 text-xs text-rose-800">
+              <Ban className="mt-0.5 h-4 w-4 shrink-0 text-rose-600" />
+              <div className="space-y-0.5">
+                <div>
+                  <b>CANCELLED BILL</b> · Credit note <span className="font-mono font-bold">{bill.creditNoteNo}</span>
+                </div>
+                {bill.cancelReason && <div>Reason: {bill.cancelReason}</div>}
+                <div className="text-rose-700/80">
+                  {[bill.cancelStage && `Cancelled in: ${bill.cancelStage === 'Paid' ? 'after payment' : bill.cancelStage}`, bill.cancelledBy && `By: ${bill.cancelledBy}`, bill.cancelledDateBS && `Date (BS): ${bill.cancelledDateBS}`]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </div>
+                <div className="font-semibold">Not counted in sales or VAT totals.</div>
+              </div>
+            </div>
+          )}
+
+          {(bill.edits || []).length > 0 && (
+            <div className="relative z-10 flex-shrink-0 rounded-xl border border-amber-200 bg-amber-50/60 text-xs text-amber-900">
+              <button type="button" onClick={() => setShowEdits((v) => !v)} className="flex w-full cursor-pointer items-center justify-between px-3 py-2 font-bold">
+                <span className="flex items-center gap-1.5"><History className="h-3.5 w-3.5" /> Changed {bill.edits!.length} time(s) before payment</span>
+                <span className="text-[10px] underline">{showEdits ? 'Hide' : 'Show'}</span>
+              </button>
+              {showEdits && (
+                <ul className="max-h-36 space-y-1.5 overflow-y-auto border-t border-amber-200 px-3 py-2">
+                  {[...(bill.edits || [])].reverse().map((e, i) => (
+                    <li key={i} className="leading-snug">
+                      <span className="font-bold">{new Date(e.at).toLocaleString()}</span> · {e.by}
+                      <div>{e.note}</div>
+                      {e.before && e.after && <div className="font-mono text-amber-700">NPR {money(e.before.grandTotal)} → {money(e.after.grandTotal)}</div>}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
 
@@ -383,7 +428,10 @@ function InvoiceModal({
             {!isCancelled && isManager && (
               <button
                 type="button"
-                onClick={cancelBill}
+                onClick={() => {
+                  setCancelError('');
+                  setCancelOpen(true);
+                }}
                 disabled={cancelling}
                 className="mr-auto px-4 py-2 border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 text-xs font-bold uppercase tracking-wider rounded-xl transition-all cursor-pointer disabled:opacity-50"
               >
@@ -408,6 +456,16 @@ function InvoiceModal({
           </div>
         </div>
       </div>
+      <CancelBillDialog
+        open={cancelOpen}
+        lang={lang}
+        title={`${bill.billTo || 'Bill'} · #${bill.invoiceNo}`}
+        amount={bill.grandTotal || 0}
+        busy={cancelling}
+        error={cancelError}
+        onClose={() => setCancelOpen(false)}
+        onConfirm={cancelBill}
+      />
     </ModalPortal>
   );
 }
@@ -427,6 +485,7 @@ export default function BillingManager({
   const [billsError, setBillsError] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
   const [viewingBill, setViewingBill] = useState<RawBill | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'cancelled' | 'edited'>('all'); // ❌ / ✏️
 
   const fetchBills = async () => {
     if (!quietReload()) setBillsLoading(true);
@@ -469,22 +528,37 @@ export default function BillingManager({
   // 🔄 New / cancelled bills show by themselves
   useLiveRefresh(['bills'], fetchBills);
 
+  const cancelledCount = useMemo(() => bills.filter((b) => b.status === 'Cancelled').length, [bills]);
+  const editedCount = useMemo(() => bills.filter((b) => (b.edits || []).length > 0).length, [bills]);
+
   const filteredInvoices = useMemo(() => {
-    if (!searchQuery.trim()) return bills;
+    const byStatus = bills.filter((b) =>
+      statusFilter === 'all' ? true
+        : statusFilter === 'cancelled' ? b.status === 'Cancelled'
+        : statusFilter === 'edited' ? (b.edits || []).length > 0
+        : b.status !== 'Cancelled'
+    );
+    if (!searchQuery.trim()) return byStatus;
     const q = searchQuery.toLowerCase().trim();
-    return bills.filter((inv) => {
+    return byStatus.filter((inv) => {
       const Customer = Customers.find((p) => p.fullName === inv.billTo);
       return (
         inv.invoiceNo.toLowerCase().includes(q) ||
         (inv.billTo || '').toLowerCase().includes(q) ||
+        (inv.creditNoteNo || '').toLowerCase().includes(q) ||
+        (inv.riderName || '').toLowerCase().includes(q) ||
         (Customer && Customer.id.toLowerCase().includes(q))
       );
     });
-  }, [searchQuery, bills, Customers]);
+  }, [searchQuery, bills, Customers, statusFilter]);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  // 💰 "Today" = bills PAID today (Nepal / this computer's time, not world UTC time).
+  //    A pending or delivery bill made yesterday and paid today counts today. Unpaid and cancelled bills don't count.
+  const localDay = (d: Date) =>
+    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const todayStr = localDay(new Date());
   const todaysInvoices = bills.filter(
-    (inv) => inv.status !== 'Cancelled' && (inv.date || inv.createdAt || '').startsWith(todayStr)
+    (inv) => inv.status !== 'Cancelled' && !!inv.paidAt && localDay(new Date(inv.paidAt)) === todayStr
   );
 
   const cashToday = todaysInvoices.reduce((sum, s) => sum + (s.cashPaidMoney || 0), 0);
@@ -655,6 +729,39 @@ export default function BillingManager({
           />
         </div>
 
+                {/* ❌ Cancelled / ✏️ changed bills are easy to find */}
+        <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Filter bills">
+          {([
+            { id: 'all', label: lang === 'en' ? 'All bills' : 'सबै बिल', n: bills.length, tone: 'violet' },
+            { id: 'active', label: lang === 'en' ? 'Active' : 'सक्रिय', n: bills.length - cancelledCount, tone: 'emerald' },
+            { id: 'cancelled', label: lang === 'en' ? 'Cancelled' : 'रद्द', n: cancelledCount, tone: 'rose' },
+            { id: 'edited', label: lang === 'en' ? 'Changed' : 'परिवर्तित', n: editedCount, tone: 'amber' },
+          ] as const).map((c) => {
+            const on = statusFilter === c.id;
+            const tones: Record<string, string> = {
+              violet: on ? 'bg-violet-600 text-white border-violet-600' : 'bg-white text-violet-700 border-violet-200 hover:bg-violet-50',
+              emerald: on ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50',
+              rose: on ? 'bg-rose-600 text-white border-rose-600' : 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50',
+              amber: on ? 'bg-amber-500 text-white border-amber-500' : 'bg-white text-amber-700 border-amber-200 hover:bg-amber-50',
+            };
+            return (
+              <button
+                key={c.id}
+                type="button"
+                role="tab"
+                aria-selected={on}
+                onClick={() => setStatusFilter(c.id)}
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-bold transition ${tones[c.tone]}`}
+              >
+                {c.id === 'cancelled' && <Ban className="h-3 w-3" />}
+                {c.id === 'edited' && <PencilLine className="h-3 w-3" />}
+                {c.label}
+                <span className={`rounded-full px-1.5 font-mono text-[10px] ${on ? 'bg-white/25' : 'bg-slate-100 text-slate-600'}`}>{c.n}</span>
+              </button>
+            );
+          })}
+        </div>
+
         {/* Ledger Table */}
         <div className="overflow-x-auto border border-slate-200/80 rounded-xl shadow-2xs" id="invoice-ledger-table-wrapper">
           <table className="min-w-full divide-y divide-slate-100 text-xs">
@@ -703,12 +810,24 @@ export default function BillingManager({
                   const isSplit = invoice.paymentMethod === 'Split' || paidBreakdown.length > 1;
 
                   return (
-                    <tr key={invoice.invoiceNo} className="hover:bg-violet-50/30 transition-colors group">
-                      <td className="px-4 py-3 font-mono text-slate-800 font-extrabold">
+                    <tr key={invoice.invoiceNo} className={`transition-colors group ${invoice.status === 'Cancelled' ? 'bg-rose-50/50 hover:bg-rose-50' : 'hover:bg-violet-50/30'}`}>
+                      <td className={`px-4 py-3 font-mono text-slate-800 font-extrabold ${invoice.status === 'Cancelled' ? 'border-l-4 border-rose-500' : ''}`}>
                         <span className={invoice.status === 'Cancelled' ? 'line-through text-slate-400' : ''}>{invoice.invoiceNo}</span>
                         {invoice.status === 'Cancelled' && (
-                          <span className="ml-1.5 inline-flex rounded-md border border-rose-200 bg-rose-50 px-1.5 py-0.5 font-sans text-[9px] font-bold uppercase text-rose-700" title={`Credit note ${invoice.creditNoteNo || ''}`}>
-                            Cancelled
+                          <span className="ml-1.5 inline-flex items-center gap-1 rounded-md bg-rose-600 px-1.5 py-0.5 font-sans text-[9px] font-bold uppercase text-white" title={`Credit note ${invoice.creditNoteNo || ''}`}>
+                            <Ban className="h-2.5 w-2.5" /> Cancelled
+                          </span>
+                        )}
+                        {(invoice.edits || []).length > 0 && (
+                          <span className="ml-1.5 inline-flex items-center gap-1 rounded-md border border-amber-200 bg-amber-50 px-1.5 py-0.5 font-sans text-[9px] font-bold uppercase text-amber-700" title="Changed before payment">
+                            <PencilLine className="h-2.5 w-2.5" /> Changed
+                          </span>
+                        )}
+                        {invoice.status === 'Cancelled' && (
+                          <span className="mt-0.5 block font-sans text-[10px] font-semibold text-rose-700">
+                            {invoice.creditNoteNo}
+                            {invoice.cancelStage ? ` · ${invoice.cancelStage === 'Paid' ? 'after payment' : invoice.cancelStage}` : ''}
+                            {invoice.cancelReason ? ` · ${invoice.cancelReason}` : ''}
                           </span>
                         )}
                       </td>
@@ -720,6 +839,11 @@ export default function BillingManager({
                           </div>
                         ) : (
                           <span className="text-slate-600 font-semibold italic">{invoice.billTo || t.walkIn}</span>
+                        )}
+                        {invoice.riderName && (
+                          <span className="mt-0.5 flex items-center gap-1 text-[10px] font-bold text-sky-700">
+                            <Bike className="h-3 w-3" /> {invoice.riderName}
+                          </span>
                         )}
                       </td>
                       <td className="px-4 py-3">
@@ -733,7 +857,8 @@ export default function BillingManager({
                                                         invoice.paymentMethod === 'Delivery' ? 'bg-sky-50 text-sky-700 border-sky-200' :
                             'bg-indigo-50 text-indigo-700 border-indigo-200'
                           }`}>
-                            {invoice.paymentMethod}
+                            {/* a bill cancelled before it was paid was never paid */}
+                            {invoice.status === 'Cancelled' && UNPAID_METHODS.includes(invoice.paymentMethod) ? 'Not paid' : invoice.paymentMethod}
                           </span>
                           {isSplit && paidBreakdown.length > 0 && (
                             <div className="flex flex-wrap gap-x-1.5 gap-y-0.5 text-[9px] font-mono text-slate-500 font-semibold">
@@ -752,7 +877,7 @@ export default function BillingManager({
                       <td className="px-4 py-3 text-right font-mono text-slate-600 font-semibold">
                         NPR {(invoice.vatCollected || 0).toFixed(2)}
                       </td>
-                      <td className="px-4 py-3 text-right font-mono font-black text-violet-700 text-xs">
+                      <td className={`px-4 py-3 text-right font-mono font-black text-xs ${invoice.status === 'Cancelled' ? 'text-slate-400 line-through' : 'text-violet-700'}`}>
                         NPR {invoice.grandTotal.toFixed(2)}
                       </td>
                       <td className="px-4 py-3 text-center">
