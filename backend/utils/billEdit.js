@@ -15,6 +15,7 @@ const Bill = require("../models/bill");
 const Order = require("../models/createOrder");
 const Menu = require("../models/menu");
 const Rider = require("../models/rider");
+const DeliveryOrder = require("../models/deliveryOrder"); // 🛵 online orders
 const RestaurantStaff = require("../models/loginStaff");
 const KI = require("./kitchenItems");
 const { offerPrice } = require("./offer");
@@ -157,7 +158,8 @@ async function findRider(restaurantId, riderId) {
 async function syncOrderItems(restaurantId, orderId, billItems, extra = {}) {
   if (!orderId || !mongoose.isValidObjectId(orderId)) return null;
   const order = await Order.findOne({ _id: orderId, restaurantId });
-  if (!order || String(order.tableNumber || "").startsWith(ONLINE_PREFIX) || order.fromOnline) return null;
+  const online = String(order?.tableNumber || "").startsWith(ONLINE_PREFIX) || !!order?.fromOnline;
+  if (!order || (online && !extra.allowOnline)) return null;
 
   const old = (order.items || []).map((l) => KI.normalizeLine(l.toObject ? l.toObject() : l, order.orderStatus));
   const oldQty = new Map();
@@ -189,6 +191,41 @@ async function syncOrderItems(restaurantId, orderId, billItems, extra = {}) {
   await order.save();
   realtime.emitToRestaurant(restaurantId, "data:changed", { area: "orders", at: Date.now() });
   return order;
+}
+
+/**
+ * 🛵 Online order: the Delivery page, the rider and the customer's tracking page get the
+ * same items and the same amount as the changed bill (so the rider collects the right cash).
+ */
+async function syncDeliveryOrder(dlv, billItems, totals) {
+  const label = (l) => nameKey(l.addons?.length ? `${l.itemName} + ${l.addons.map((a) => a.name).join(", ")}` : l.itemName);
+  const old = (dlv.items || []).map((l) => (l.toObject ? l.toObject() : l));
+  const used = new Set();
+  const lines = [];
+  for (const it of billItems) {
+    const i = old.findIndex((l, n) => !used.has(n) && label(l) === nameKey(it.itemName));
+    if (i >= 0) {
+      used.add(i);
+      const l = old[i];
+      const addonsTotal = (l.addons || []).reduce((s, a) => s + (Number(a.price) || 0), 0);
+      lines.push({ ...l, quantity: it.quantity, lineTotal: r2((Number(l.itemPrice) + addonsTotal) * it.quantity) });
+    } else {
+      const m = await Menu.findOne({
+        restaurantId: dlv.restaurantId,
+        itemName: mongoose.trusted({ $regex: `^${escapeRx(String(it.itemName).trim())}$`, $options: "i" }),
+      }).select("_id").lean();
+      lines.push({ menuItemId: m ? String(m._id) : "bill", itemName: it.itemName, itemPrice: it.rate, quantity: it.quantity, addons: [], note: it.description || "", lineTotal: r2(it.rate * it.quantity) });
+    }
+  }
+  dlv.items = lines;
+  dlv.deliveryCharge = totals.deliveryCharge;
+  dlv.totalAmount = totals.grandTotal; // what the customer pays (after discount, with VAT)
+  dlv.subTotal = r2(totals.grandTotal - totals.deliveryCharge);
+  await dlv.save();
+  const plain = dlv.toObject();
+  realtime.emitToRestaurant(plain.restaurantId, "delivery:order", { type: "updated", order: plain });
+  realtime.emitToTracking(plain.trackingToken, "delivery:update", require("./deliveryCore").publicOrderView(plain));
+  if (plain.riderId && realtime.emitToRider) realtime.emitToRider(plain.riderId, "delivery:assigned", { orderId: String(plain._id), status: plain.status });
 }
 
 /** Short summary kept in the bill's change history. */
@@ -235,7 +272,15 @@ async function editBill(req) {
   if (!bill) throw new BillError("Bill not found.", 404);
   if (bill.status === "Cancelled") throw new BillError("This bill is cancelled. It can't be changed.", 409);
   if (!UNPAID.includes(bill.paymentMethod)) throw new BillError("This bill is already paid. A paid bill can't be changed — cancel it instead.", 409);
-  if (String(bill.tableNumber || "").startsWith(ONLINE_PREFIX)) throw new BillError("Online delivery orders are changed from the Delivery page.", 409);
+  // 🛵 Online order: it can be changed too, unless the customer already paid online or it was cancelled
+  const dlvMatch = /^Delivery (DLV-\d+)$/.exec(String(bill.tableNumber || ""));
+  let dlv = null;
+  if (dlvMatch) {
+    dlv = await DeliveryOrder.findOne({ restaurantId: auth.restaurantId, orderNo: dlvMatch[1] });
+    if (dlv && dlv.status === "Cancelled") throw new BillError("This online order is cancelled. It can't be changed.", 409);
+    if (dlv && dlv.paymentMethod === "Online" && dlv.paymentStatus === "Paid")
+      throw new BillError("The customer already paid online for this order, so it can't be changed. Cancel the bill instead.", 409);
+  }
 
   const body = req.body || {};
   const items = await priceItems(auth.restaurantId, cleanItems(body.items), bill.items || []);
@@ -280,7 +325,8 @@ async function editBill(req) {
   );
   if (!updated) throw new BillError("This bill was just changed or paid by someone else. Please refresh and try again.", 409);
 
-  await syncOrderItems(auth.restaurantId, bill.orderId, items, { deliveryCharge: totals.deliveryCharge });
+  await syncOrderItems(auth.restaurantId, bill.orderId, items, { deliveryCharge: totals.deliveryCharge, allowOnline: !!dlvMatch });
+  if (dlv) await syncDeliveryOrder(dlv, items, totals);
   return { bill: updated, changed: true };
 }
 
