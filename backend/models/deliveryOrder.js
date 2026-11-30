@@ -58,6 +58,14 @@ const deliveryOrderSchema = new mongoose.Schema(
     paymentStatus: { type: String, enum: ["Unpaid", "Pending", "Paid", "Refunded"], default: "Unpaid" },
     paymentRef: { type: String, default: "" }, // e.g. transaction id for online payments
     paymentProvider: { type: String, default: "" }, // future: "esewa", "khalti", "stripe"...
+    // 📷 Payment screenshot the customer uploaded before placing an online order
+    paymentProof: {
+      type: new mongoose.Schema(
+        { proofId: { type: String, default: "" }, url: { type: String, default: "" }, amount: { type: Number, default: 0 }, uploadedAt: Date },
+        { _id: false }
+      ),
+      default: null,
+    },
 
     status: { type: String, enum: STATUSES, default: "Pending" },
     statusHistory: { type: [historySchema], default: [] },

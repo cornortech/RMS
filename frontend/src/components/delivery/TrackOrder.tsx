@@ -16,6 +16,7 @@ interface Tracked {
   customer: { name: string; address: string; area: string; lat: number | null; lng: number | null };
   items: DItem[]; subTotal: number; deliveryCharge: number; totalAmount: number;
   paymentMethod: 'COD' | 'Online'; paymentStatus: string; paymentProvider?: string; cancelReason: string;
+  paymentProofUploaded?: boolean; // 📷 payment screenshot sent with the order
   rider: { name: string; phone: string } | null;
   riderLocation: { lat: number; lng: number; updatedAt: string } | null;
   etaMinutes: number; createdAt: string;
@@ -189,7 +190,16 @@ export default function TrackOrder() {
         )}
 
         {/* payment */}
-        {o.paymentMethod === 'Online' && o.paymentStatus !== 'Paid' && !cancelled && <PayQr token={o.trackingToken} defaultProvider={o.paymentProvider} />}
+        {o.paymentMethod === 'Online' && o.paymentStatus !== 'Paid' && !cancelled && !o.paymentProofUploaded && <PayQr token={o.trackingToken} defaultProvider={o.paymentProvider} />}
+        {o.paymentMethod === 'Online' && o.paymentProofUploaded && !cancelled && (
+          <section className={`flex items-start gap-3 rounded-3xl p-4 ring-1 ${o.paymentStatus === 'Paid' ? 'bg-emerald-50 ring-emerald-200' : 'bg-amber-50 ring-amber-200'}`}>
+            <span className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-white ${o.paymentStatus === 'Paid' ? 'bg-emerald-500' : 'bg-amber-500'}`}>{o.paymentStatus === 'Paid' ? '✓' : '⏳'}</span>
+            <div>
+              <p className={`text-sm font-bold ${o.paymentStatus === 'Paid' ? 'text-emerald-800' : 'text-amber-800'}`}>{o.paymentStatus === 'Paid' ? 'Payment confirmed' : 'Payment screenshot received'}</p>
+              <p className={`text-xs ${o.paymentStatus === 'Paid' ? 'text-emerald-700' : 'text-amber-700'}`}>{o.paymentStatus === 'Paid' ? 'The restaurant has confirmed your payment.' : 'The restaurant is checking your payment.'}</p>
+            </div>
+          </section>
+        )}
 
         {/* summary */}
         <section className="rounded-3xl bg-white p-5 ring-1 ring-purple-100">

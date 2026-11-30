@@ -30,6 +30,7 @@ export interface DOrder {
   paymentStatus: 'Unpaid' | 'Pending' | 'Paid' | 'Refunded';
   paymentRef?: string;
     paymentProvider?: string;
+  paymentProof?: { proofId: string; url: string; amount: number; uploadedAt: string } | null; // 📷 customer's payment screenshot
   status: DStatus;
   statusHistory: DHistory[];
   cancelReason?: string;

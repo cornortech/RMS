@@ -5,7 +5,8 @@ import {
 } from 'lucide-react';
 import { API_BASE, money } from '../../delivery/shared';
 import MapView from '../../delivery/MapView';
-import PayQr, { walletStyle } from '../../delivery/PayQr';
+import { walletStyle } from '../../delivery/PayQr';
+import CheckoutPayment, { type Proof } from '../../delivery/CheckoutPayment'; // 💳 pay + screenshot before ordering
 import { menuThumb } from '../MenuImage';
 
 // =====================================================================
@@ -164,6 +165,14 @@ export default function OnlineOrder() {
     );
   };
 
+  /* ---------- 💳 online payment: screenshot must be uploaded before "Place order" ---------- */
+  const [proof, setProof] = useState<Proof | null>(null);
+  const cartBody = useMemo(
+    () => ({ items: cart.map((l) => ({ menuItemId: l.menuItemId, quantity: l.quantity, addons: l.addons.map((a) => a.name), note: l.note })), areaId: form.areaId, lat: form.lat, lng: form.lng }),
+    [cart, form.areaId, form.lat, form.lng]
+  );
+  const needsProof = form.paymentMethod === 'Online';
+
   /* ---------- place order ---------- */
   const place = async () => {
     setFormError('');
@@ -174,21 +183,27 @@ export default function OnlineOrder() {
     if (!form.paymentMethod) return setFormError('Please choose how you want to pay.');
     if (form.paymentMethod === 'Online' && (data?.payProviders.length || 0) > 0 && !form.paymentProvider) return setFormError(`Please choose ${data?.payProviders.join(', ')} to pay with.`);
     if (!quote?.ok) return setFormError(quote?.errors?.[0] || 'Please check your order.');
+    if (needsProof && !proof) return setFormError('Please pay and upload your payment screenshot first.');
 
     setPlacing(true);
     try {
       const res = await fetch(`${API_BASE}/api/online/${key}/orders`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...form, items: cart.map((l) => ({ menuItemId: l.menuItemId, quantity: l.quantity, addons: l.addons.map((a) => a.name), note: l.note })) }),
+        body: JSON.stringify({ ...form, items: cartBody.items, ...(needsProof && proof ? { proofId: proof.proofId, proofToken: proof.proofToken } : {}) }),
       });
       const json = await res.json();
-      if (!res.ok || !json.success) throw new Error(json.message || 'Could not place your order.');
+      if (!res.ok || !json.success) {
+        // screenshot missing / used / for the wrong amount → ask for a new one
+        if (['PROOF_REQUIRED', 'PROOF_USED', 'PROOF_AMOUNT'].includes(json.code)) setProof(null);
+        throw new Error(json.message || 'Could not place your order.');
+      }
       try {
         localStorage.setItem('rms_customer', JSON.stringify({ name: form.name, phone: form.phone, address: form.address, landmark: form.landmark }));
         localStorage.setItem(`rms_last_${key}`, json.data.trackingToken);
       } catch { /* ignore */ }
       setLastToken(json.data.trackingToken);
       setPlaced(json.data);
+      setProof(null);
       setCart([]); setDrawer(false); setStep('cart');
     } catch (e: any) { setFormError(e.message); } finally { setPlacing(false); }
   };
@@ -490,9 +505,9 @@ export default function OnlineOrder() {
                     </div>
 
                     {form.paymentMethod === 'Online' && (
-                      <div className="rounded-2xl bg-stone-50 p-3.5 ring-1 ring-stone-200 anim-pop">
-                        {data.payProviders.length > 0 ? (
-                          <>
+                      <div className="space-y-3 anim-pop">
+                        {data.payProviders.length > 0 && (
+                          <div className="rounded-2xl bg-stone-50 p-3.5 ring-1 ring-stone-200">
                             <p className="mb-2 text-xs font-bold text-stone-600">Pay with *</p>
                             <div className="grid grid-cols-3 gap-2">
                               {data.payProviders.map((p) => {
@@ -508,11 +523,19 @@ export default function OnlineOrder() {
                                 );
                               })}
                             </div>
-                            <p className="mt-2.5 text-xs text-stone-500">After you place the order, you will see the {form.paymentProvider || 'wallet'} QR with the exact amount to scan.</p>
-                          </>
-                        ) : (
-                          <p className="text-sm text-stone-600">{s.onlinePaymentNote || 'The restaurant will show you how to pay after you place the order.'}</p>
+                          </div>
                         )}
+                        {/* 💳 Step 1: scan & pay · Step 2: upload screenshot */}
+                        <CheckoutPayment
+                          restaurantKey={key}
+                          provider={form.paymentProvider}
+                          hasProviders={data.payProviders.length > 0}
+                          cartBody={cartBody}
+                          total={quote?.ok && !quoting ? quote.totalAmount ?? null : null}
+                          note={s.onlinePaymentNote}
+                          proof={proof}
+                          onProof={setProof}
+                        />
                       </div>
                     )}
                   </Card>
@@ -536,8 +559,9 @@ export default function OnlineOrder() {
                     {open ? <>Continue to checkout <ChevronRight className="h-5 w-5" /></> : 'Orders are paused'}
                   </button>
                 ) : (
-                  <button disabled={placing || !open} onClick={place} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/30 transition hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-60">
-                    {placing ? <Loader2 className="h-5 w-5 animate-spin" /> : <Check className="h-5 w-5" />} Place order{quote?.ok ? ` · ${money(quote.totalAmount)}` : ''}
+                  <button disabled={placing || !open || (needsProof && !proof)} onClick={place} className="flex w-full items-center justify-center gap-2 rounded-2xl bg-emerald-600 py-4 text-base font-black text-white shadow-lg shadow-emerald-600/30 transition hover:bg-emerald-700 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-stone-300 disabled:shadow-none">
+                    {placing ? <Loader2 className="h-5 w-5 animate-spin" /> : <Check className="h-5 w-5" />}
+                    {needsProof && !proof ? 'Upload payment screenshot to place order' : <>Place order{quote?.ok ? ` · ${money(quote.totalAmount)}` : ''}</>}
                   </button>
                 )}
               </div>
@@ -653,7 +677,15 @@ function Confirmation({ data, placed, onMore }: { data: PageData; placed: { orde
           </dl>
         </div>
 
-        {online && <div className="mt-4 text-left"><PayQr token={placed.trackingToken} note={data.settings.onlinePaymentNote} defaultProvider={placed.paymentProvider} /></div>}
+        {online && (
+          <div className="mt-4 flex items-start gap-3 rounded-2xl bg-emerald-50 p-4 text-left ring-1 ring-emerald-200">
+            <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-500 text-white"><Check className="h-5 w-5" /></span>
+            <div>
+              <p className="text-sm font-extrabold text-emerald-800">Payment screenshot received</p>
+              <p className="mt-0.5 text-xs text-emerald-700">The restaurant will check your payment and then start your order. You can follow it on the tracking page.</p>
+            </div>
+          </div>
+        )}
 
         <a href={`/track/${placed.trackingToken}`} className="mt-6 flex items-center justify-center gap-2 rounded-2xl bg-purple-500 py-4 font-black text-white shadow-lg shadow-purple-500/30 transition hover:bg-purple-600"><Bike className="h-5 w-5" /> Track my order</a>
         <button onClick={onMore} className="mt-3 w-full rounded-2xl bg-white py-3.5 font-bold text-stone-700 ring-1 ring-stone-200 hover:bg-stone-50">Order something else</button>

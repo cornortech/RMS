@@ -24,6 +24,10 @@ const realtime = require("../utils/realtime");
 const { isExpired } = require("../utils/subscription");
 const { makeDynamicPayload, renderQR, isEmvPayload } = require("../utils/fonepayDynamicQr");
 const { getProvider } = require("../utils/paymentProviders");
+const crypto = require("crypto");
+const multer = require("multer");
+const PaymentProof = require("../models/paymentProof"); // 📷 payment screenshots
+const { isConfigured: cloudReady, shrinkProof, uploadPaymentProof, deleteImage } = require("../utils/cloudinary");
 
 const router = express.Router();
 
@@ -271,8 +275,139 @@ router.post("/:restaurantKey/quote", async (req, res) => {
 });
 
 // ---------------------------------------------------------------------
+// 💳 ONLINE PAYMENT BEFORE THE ORDER
+//   1. POST /:key/pay-qr         → QR for the cart's total (price checked here, never trusted from the browser)
+//   2. POST /:key/payment-proof  → customer uploads the payment screenshot (→ Cloudinary)
+//   3. POST /:key/orders         → needs the screenshot's id + secret, then links it to the order
+// ---------------------------------------------------------------------
+router.post("/:restaurantKey/pay-qr", async (req, res) => {
+  try {
+    const restaurant = await findRestaurant(req.params.restaurantKey);
+    if (!restaurant) return notFound(res);
+    const settings = await core.getSettings(restaurant.id);
+    const providers = await configuredProviders(restaurant.id);
+    if (!settings.acceptOnline) return res.status(400).json({ success: false, message: "Online payment is not available." });
+
+    const b = req.body || {};
+    const quote = await core.buildQuote({ restaurantId: restaurant.id, settings, cart: b.items, areaId: b.areaId, lat: Number(b.lat), lng: Number(b.lng) });
+    if (!quote.ok) return res.status(400).json({ success: false, message: quote.errors[0], providers });
+
+    const wanted = core.cleanText(b.provider, 30).toLowerCase();
+    const chosen = providers.find((p) => p.toLowerCase() === wanted) || providers[0];
+    if (!chosen) return res.json({ success: true, image: null, providers, amount: quote.totalAmount });
+
+    const cfg = await QrConfig.findOne({ restaurantId: restaurant.id, providerName: chosen }); // 🔑 this restaurant only
+    if (!cfg) return res.json({ success: true, image: null, providers, amount: quote.totalAmount });
+
+    const payload = makeDynamicPayload(cfg.staticPayload, { amount: quote.totalAmount, billNo: "WEB-ORDER" });
+    const image = await renderQR(payload);
+    return res.json({ success: true, image, providerName: chosen, providers, amountIncluded: isEmvPayload(cfg.staticPayload), amount: quote.totalAmount });
+  } catch (e) {
+    console.error("🔴 CHECKOUT QR ERROR:", e);
+    return res.status(500).json({ success: false, message: "Could not create the payment QR. Please try again." });
+  }
+});
+
+// Max 10 screenshots per device every 10 minutes (stops someone filling the storage)
+const proofLimiter = rateLimit({
+  windowMs: 10 * 60 * 1000,
+  limit: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: "Too many uploads from this device. Please wait a few minutes." },
+});
+const PROOF_TYPES = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
+const proofUpload = multer({
+  storage: multer.memoryStorage(), // kept in memory only, never written to the server disk
+  limits: { fileSize: 8 * 1024 * 1024, files: 1, fields: 5 }, // 8 MB, one picture
+  fileFilter: (req, file, cb) => cb(null, PROOF_TYPES.includes(file.mimetype)),
+});
+const takeProof = (req, res, next) =>
+  proofUpload.single("screenshot")(req, res, (err) => {
+    if (!err) return next();
+    const msg = err.code === "LIMIT_FILE_SIZE" ? "The screenshot is too big. Please use a picture under 8 MB." : "Could not read the screenshot.";
+    return res.status(400).json({ success: false, message: msg });
+  });
+
+router.post("/:restaurantKey/payment-proof", proofLimiter, takeProof, async (req, res) => {
+  try {
+    const restaurant = await findRestaurant(req.params.restaurantKey);
+    if (!restaurant) return notFound(res);
+    const settings = await core.getSettings(restaurant.id);
+    if (!settings.acceptingOrders) return res.status(403).json({ success: false, message: "Online ordering is paused right now." });
+    if (!settings.acceptOnline) return res.status(400).json({ success: false, message: "Online payment is not available." });
+    if (!cloudReady()) return res.status(503).json({ success: false, message: "Screenshot upload is not set up yet. Please choose Cash on Delivery or call the restaurant." });
+    if (!req.file) return res.status(400).json({ success: false, message: "Please choose a JPG, PNG or WebP screenshot." });
+
+    // 1) Is it a real picture? (checked on our server, hidden info removed)
+    let small;
+    try {
+      small = await shrinkProof(req.file.buffer);
+    } catch {
+      return res.status(400).json({ success: false, message: "This file is not a valid picture. Please upload a screenshot (JPG, PNG or WebP)." });
+    }
+
+    // 2) Send it to Cloudinary (this restaurant's own folder)
+    let uploaded;
+    try {
+      uploaded = await uploadPaymentProof(small, restaurant.id);
+    } catch (e) {
+      console.error("🔴 PROOF UPLOAD:", e?.http_code || "", e?.message || e);
+      return res.status(502).json({ success: false, message: "Could not upload the screenshot right now. Please try again." });
+    }
+
+    const providers = await configuredProviders(restaurant.id);
+    const wanted = core.cleanText(req.body?.provider, 30).toLowerCase();
+    const amount = Number(req.body?.amount);
+    const uploadToken = crypto.randomBytes(24).toString("hex");
+    const proof = await PaymentProof.create({
+      restaurantId: restaurant.id, // 🔑 from the database, not from the browser
+      url: uploaded.url,
+      publicId: uploaded.publicId,
+      provider: providers.find((p) => p.toLowerCase() === wanted) || (providers.length ? "" : "manual"),
+      amount: Number.isFinite(amount) && amount > 0 && amount < 10_000_000 ? Math.round(amount * 100) / 100 : 0,
+      uploadToken,
+    });
+    realtime.emitToRestaurant(restaurant.id, "delivery:proof", { type: "created", id: String(proof._id) });
+
+    return res.status(201).json({ success: true, message: "Screenshot uploaded.", data: { proofId: String(proof._id), proofToken: uploadToken, url: proof.url, amount: proof.amount } });
+  } catch (e) {
+    console.error("🔴 PROOF ERROR:", e);
+    return res.status(500).json({ success: false, message: "Could not save the screenshot. Please try again." });
+  }
+});
+
+// Customer removes / replaces their own screenshot before placing the order
+router.delete("/:restaurantKey/payment-proof/:id", async (req, res) => {
+  try {
+    const restaurant = await findRestaurant(req.params.restaurantKey);
+    if (!restaurant) return notFound(res);
+    const token = typeof req.body?.proofToken === "string" ? req.body.proofToken : "";
+    if (!mongoose.isValidObjectId(req.params.id) || token.length !== 48) return res.status(400).json({ success: false, message: "Invalid screenshot." });
+    const proof = await PaymentProof.findOneAndDelete({ _id: req.params.id, restaurantId: restaurant.id, uploadToken: token, orderId: "" });
+    if (proof) {
+      deleteImage(proof.publicId);
+      realtime.emitToRestaurant(restaurant.id, "delivery:proof", { type: "deleted", id: String(proof._id) });
+    }
+    return res.json({ success: true });
+  } catch (e) {
+    console.error("🔴 PROOF REMOVE ERROR:", e);
+    return res.status(500).json({ success: false, message: "Could not remove the screenshot." });
+  }
+});
+
+// ---------------------------------------------------------------------
 // PLACE ORDER
 // ---------------------------------------------------------------------
+// A claimed screenshot whose order was NOT made goes back to "not used"
+const releaseProof = async (proof) => {
+  if (!proof) return;
+  try {
+    await PaymentProof.updateOne({ _id: proof._id, orderId: "claiming" }, { $set: { orderId: "" } });
+  } catch (e) {
+    console.error("⚠️ could not release payment screenshot:", e.message);
+  }
+};
 router.post("/:restaurantKey/orders", orderLimiter, async (req, res) => {
   try {
     const restaurant = await findRestaurant(req.params.restaurantKey);
@@ -316,6 +451,38 @@ router.post("/:restaurantKey/orders", orderLimiter, async (req, res) => {
     const quote = await core.buildQuote({ restaurantId: restaurant.id, settings, cart: b.items, areaId: b.areaId, lat, lng });
     if (!quote.ok) return res.status(400).json({ success: false, message: quote.errors[0], errors: quote.errors });
 
+    // 📷 Online payment: the payment screenshot must be uploaded first
+    let proof = null;
+    if (paymentMethod === "Online") {
+      const proofId = typeof b.proofId === "string" ? b.proofId : "";
+      const proofToken = typeof b.proofToken === "string" ? b.proofToken : "";
+      if (!mongoose.isValidObjectId(proofId) || proofToken.length !== 48) {
+        return res.status(400).json({ success: false, code: "PROOF_REQUIRED", message: "Please pay and upload your payment screenshot first." });
+      }
+      // Claim it in ONE step, so the same screenshot can never be used for two orders
+      proof = await PaymentProof.findOneAndUpdate(
+        { _id: proofId, restaurantId: restaurant.id, uploadToken: proofToken, orderId: "" },
+        { $set: { orderId: "claiming" } },
+        { new: true }
+      );
+      if (!proof) {
+        const exists = await PaymentProof.exists({ _id: proofId, restaurantId: restaurant.id, uploadToken: proofToken });
+        return res.status(400).json(
+          exists
+            ? { success: false, code: "PROOF_USED", message: "This payment screenshot is already used for another order. Please upload a new one." }
+            : { success: false, code: "PROOF_REQUIRED", message: "Your payment screenshot was not found. Please upload it again." }
+        );
+      }
+      if (proof.amount > 0 && Math.abs(proof.amount - quote.totalAmount) > 0.01) {
+        await releaseProof(proof);
+        return res.status(409).json({
+          success: false,
+          code: "PROOF_AMOUNT",
+          message: `Your total changed to Rs. ${quote.totalAmount} after you uploaded the screenshot for Rs. ${proof.amount}. Please pay the new amount and upload a new screenshot.`,
+        });
+      }
+    }
+
     // Double-tap protection: same phone + same total within 60 seconds → give back the order we already made
     const dup = await DeliveryOrder.findOne({
       restaurantId: restaurant.id,
@@ -325,6 +492,7 @@ router.post("/:restaurantKey/orders", orderLimiter, async (req, res) => {
       createdAt: mongoose.trusted({ $gt: new Date(Date.now() - 60 * 1000) }),
     });
     if (dup) {
+      await releaseProof(proof);
       return res.status(200).json({
         success: true,
         message: "Order already placed.",
@@ -335,7 +503,9 @@ router.post("/:restaurantKey/orders", orderLimiter, async (req, res) => {
     const orderNo = await core.nextOrderNo(restaurant.id);
     const hasPin = core.validCoord(lat, lng);
 
-    const order = await DeliveryOrder.create({
+    let order;
+    try {
+    order = await DeliveryOrder.create({
       restaurantId: restaurant.id, // 🔑 from the database, not from the browser
       orderNo,
       trackingToken: core.newTrackingToken(),
@@ -352,12 +522,25 @@ router.post("/:restaurantKey/orders", orderLimiter, async (req, res) => {
       totalAmount: quote.totalAmount,
       paymentMethod,
       paymentStatus: paymentMethod === "Online" ? "Pending" : "Unpaid",
+      paymentProof: proof ? { proofId: String(proof._id), url: proof.url, amount: proof.amount, uploadedAt: proof.uploadedAt } : null,
            paymentProvider,
       status: "Pending",
       statusHistory: [{ status: "Pending", at: new Date(), by: "Customer" }],
       etaMinutes: (settings.estimatedPrepMinutes || 30) + 15,
       source: "website",
     });
+    } catch (e) {
+      await releaseProof(proof); // order not saved → the screenshot can be used again
+      throw e;
+    }
+
+    // 📷 Link the screenshot to this order
+    if (proof) {
+      await PaymentProof.updateOne(
+        { _id: proof._id, restaurantId: restaurant.id, orderId: "claiming" },
+        { $set: { orderId: String(order._id), orderNo: order.orderNo, customerName: name, customerPhone: phone } }
+      );
+    }
 
     const payment = paymentMethod === "Online" ? await getProvider("manual").start(order) : null;
 

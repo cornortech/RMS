@@ -51,6 +51,30 @@ async function uploadMenuImage(small, restaurantId) {
   });
 }
 
+// 📷 Payment screenshots: kept bigger (so amounts and transaction IDs stay readable), JPEG/WebP, no hidden info
+async function shrinkProof(buffer) {
+  return sharp(buffer, { limitInputPixels: 60_000_000 })
+    .rotate()
+    .resize(1400, 1400, { fit: "inside", withoutEnlargement: true })
+    .webp({ quality: 82 })
+    .toBuffer();
+}
+
+// Payment screenshots go to this restaurant's own "payment-proofs" folder
+async function uploadPaymentProof(small, restaurantId) {
+  return new Promise((resolve, reject) => {
+    const stream = cloudinary.uploader.upload_stream(
+      {
+        folder: `atithi-rms/${safeFolder(restaurantId)}/payment-proofs`,
+        resource_type: "image",
+        format: "webp",
+      },
+      (err, result) => (err ? reject(err) : resolve({ url: result.secure_url, publicId: result.public_id }))
+    );
+    stream.end(small);
+  });
+}
+
 // 3. Remove an old photo (errors are only logged — never stop the main action)
 async function deleteImage(publicId) {
   if (!publicId || !isConfigured()) return;
@@ -61,4 +85,4 @@ async function deleteImage(publicId) {
   }
 }
 
-module.exports = { isConfigured, shrinkImage, uploadMenuImage, deleteImage };
+module.exports = { isConfigured, shrinkImage, uploadMenuImage, deleteImage, shrinkProof, uploadPaymentProof };

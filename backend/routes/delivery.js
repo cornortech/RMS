@@ -16,6 +16,8 @@ const DeliveryMenuExtra = require("../models/deliveryMenuExtra");
 const core = require("../utils/deliveryCore");
 const realtime = require("../utils/realtime");
 const { hashPassword } = require("../utils/password");
+const PaymentProof = require("../models/paymentProof"); // 📷 payment screenshots
+const { deleteImage } = require("../utils/cloudinary");
 
 const router = express.Router();
 
@@ -208,6 +210,75 @@ router.patch("/orders/:id/payment", only(...FRONT), async (req, res) => {
     fail(res, e, "PAYMENT");
   }
 });
+
+// ---------------------------------------------------------------------
+// 📷 PAYMENT SCREENSHOTS (uploaded by customers who paid online)
+//   GET    /payment-proofs        → all screenshots + the order each one belongs to
+//   DELETE /payment-proofs/:id    → remove from Cloudinary + from the order
+// ---------------------------------------------------------------------
+const PROOF_DELETE = ["Manager", "Cashier"];
+
+router.get("/payment-proofs", only(...FRONT), async (req, res) => {
+  try {
+    const proofs = await PaymentProof.find({ restaurantId: rid(req) })
+      .select("-uploadToken -publicId") // the secret and the storage id never leave the server
+      .sort({ uploadedAt: -1 })
+      .limit(500)
+      .lean();
+    const ids = proofs.map((p) => p.orderId).filter((id) => mongoose.isValidObjectId(id));
+    const orders = ids.length
+      ? await DeliveryOrder.find({ restaurantId: rid(req), _id: mongoose.trusted({ $in: ids }) })
+          .select("orderNo customer.name customer.phone totalAmount paymentMethod paymentStatus paymentProvider status createdAt")
+          .lean()
+      : [];
+    const byId = new Map(orders.map((o) => [String(o._id), o]));
+    const data = proofs.map((p) => {
+      const o = byId.get(p.orderId);
+      return {
+        _id: String(p._id),
+        url: p.url,
+        provider: p.provider,
+        amount: p.amount,
+        uploadedAt: p.uploadedAt,
+        orderId: o ? String(o._id) : "",
+        orderNo: o?.orderNo || p.orderNo || "",
+        customerName: o?.customer?.name || p.customerName || "",
+        customerPhone: o?.customer?.phone || p.customerPhone || "",
+        order: o
+          ? { totalAmount: o.totalAmount, paymentStatus: o.paymentStatus, paymentProvider: o.paymentProvider, status: o.status, createdAt: o.createdAt }
+          : null,
+      };
+    });
+    res.json({ success: true, data, canDelete: req.auth.isAdmin || PROOF_DELETE.includes(req.auth.role) });
+  } catch (e) {
+    fail(res, e, "PROOFS");
+  }
+});
+
+router.delete("/payment-proofs/:id", only(...PROOF_DELETE), async (req, res) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) return bad(res, "Invalid id.");
+    const proof = await PaymentProof.findOneAndDelete({ _id: req.params.id, restaurantId: rid(req) });
+    if (!proof) return bad(res, "Screenshot not found.", 404);
+    deleteImage(proof.publicId);
+
+    // Remove it from its order too (the order itself stays)
+    if (mongoose.isValidObjectId(proof.orderId)) {
+      const order = await DeliveryOrder.findOne({ _id: proof.orderId, restaurantId: rid(req) });
+      if (order && order.paymentProof && order.paymentProof.proofId === String(proof._id)) {
+        order.paymentProof = null;
+        await order.save();
+        await broadcast(order);
+      }
+    }
+    realtime.emitToRestaurant(rid(req), "delivery:proof", { type: "deleted", id: String(proof._id) });
+    res.json({ success: true, message: "Screenshot deleted." });
+  } catch (e) {
+    fail(res, e, "PROOF DELETE");
+  }
+});
+
+
 
 // ---------------------------------------------------------------------
 // RIDERS

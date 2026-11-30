@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Bike, ClipboardList, Users, SlidersHorizontal, BarChart3 } from 'lucide-react';
+import { Bike, ClipboardList, Users, SlidersHorizontal, BarChart3, Images } from 'lucide-react';
+import PaymentProofs from './PaymentProofs'; // 📷 payment screenshots
 import DeliveryOrders from './DeliveryOrders';
 import RiderManager from './RiderManager';
 import DeliverySettings from './DeliverySettings';
@@ -7,7 +8,7 @@ import DeliveryReports from './DeliveryReports';
 import DeliveryEarnings from './DeliveryEarnings';
 
 // The "Delivery" section of the RMS. One page, four tabs.
-type Tab = 'orders' | 'riders' | 'settings' | 'reports';
+type Tab = 'orders' | 'proofs' | 'riders' | 'settings' | 'reports';
 
 export default function DeliveryHub({ role }: { role: string }) {
   const isManager = role === 'Manager';
@@ -15,6 +16,7 @@ export default function DeliveryHub({ role }: { role: string }) {
 
   const tabs: { k: Tab; label: string; icon: React.ElementType }[] = [
     { k: 'orders', label: 'Orders', icon: ClipboardList },
+    ...(!isKitchen ? [{ k: 'proofs' as Tab, label: 'Payment Screenshots', icon: Images }] : []),
     ...(!isKitchen ? [{ k: 'riders' as Tab, label: 'Riders', icon: Users }] : []),
     ...(isManager || role === 'Cashier' ? [{ k: 'reports' as Tab, label: 'Reports', icon: BarChart3 }] : []),
     ...(!isKitchen ? [{ k: 'settings' as Tab, label: 'Settings', icon: SlidersHorizontal }] : []),
@@ -46,6 +48,7 @@ export default function DeliveryHub({ role }: { role: string }) {
 
       {(isManager || role === 'Cashier') && (tab === 'orders' || tab === 'reports') && <DeliveryEarnings />}
       {tab === 'orders' && <DeliveryOrders role={role} />}
+      {tab === 'proofs' && <PaymentProofs />}
       {tab === 'riders' && <RiderManager canEdit={isManager} />}
       {tab === 'reports' && <DeliveryReports />}
       {tab === 'settings' && <DeliverySettings canEdit={isManager} />}

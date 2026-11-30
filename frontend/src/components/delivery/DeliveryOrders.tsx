@@ -9,6 +9,7 @@ import {
   type DOrder, type DRider, type DStatus,
 } from '../../delivery/shared';
 import MapView from '../../delivery/MapView';
+import { OrderProofSection } from '../../delivery/ProofViewer'; // 📷 payment screenshot
 
 // The ONE next step for each status (what the big button on the card does)
 const NEXT: Partial<Record<DStatus, { to: DStatus | 'assign'; label: string; icon: React.ElementType; kitchen?: boolean; cls: string }>> = {
@@ -204,6 +205,7 @@ export default function DeliveryOrders({ role }: { role: string }) {
                   {o.paymentMethod === 'COD' ? 'Cash' : `Online${o.paymentProvider && o.paymentProvider !== 'manual' ? ` · ${o.paymentProvider}` : ''}`} · {o.paymentStatus}
                     </span>
                   </div>
+                  {o.paymentProof?.url && <p className="mt-2 inline-flex items-center gap-1.5 rounded-lg bg-purple-50 px-2 py-1 text-[11px] font-bold text-purple-700 ring-1 ring-inset ring-purple-200">📷 Payment screenshot attached</p>}
                   {o.riderName && <p className="mt-2 flex items-center gap-1.5 text-xs font-semibold text-indigo-600"><Bike className="h-3.5 w-3.5" /> {o.riderName}</p>}
                   {cancelledByCustomer(o) && <p className="mt-2 rounded-lg bg-rose-50 px-2.5 py-1.5 text-xs font-semibold text-rose-600">Cancelled by customer · {(o.cancelReason || '').replace('Customer: ', '')}</p>}
                 </button>
@@ -302,6 +304,9 @@ function OrderDrawer({ order: o, isKitchen, onClose, onAct, onCancel, onReassign
               )}
             </div>
           </section>
+
+          {/* 📷 payment screenshot (online orders) */}
+          {!isKitchen && <OrderProofSection order={o} />}
 
           {o.riderName && (
             <section className="flex items-center gap-3 rounded-2xl bg-indigo-50 p-4 ring-1 ring-indigo-100">
