@@ -17,13 +17,14 @@ const HIDEABLE_PAGES = [
   "pos", "quickorder", "orders", "notifications", "delivery", "tables", "kitchen", "inventory", "stock",
   "createbill", "unpaidbill", "deliverybill", "totalorder", "foodcost", "billing", "staff", "attendance",
 ];
-const DEFAULTS = { skipBeverageKot: false, vatEnabled: false, vatRate: 13, kitchenAlerts: false, hiddenPages: [], themeColor: "", themeBg: "" };
+const DEFAULTS = { skipBeverageKot: false, vatEnabled: false, vatRate: 13, kitchenAlerts: false, autoStock: false, hiddenPages: [], themeColor: "", themeBg: "" };
 const HEX = /^#[0-9a-f]{6}$/i; // 🎨 theme color
 const view = (doc) => ({
   skipBeverageKot: Boolean(doc?.skipBeverageKot),
   vatEnabled: Boolean(doc?.vatEnabled),
   vatRate: Number.isFinite(doc?.vatRate) ? doc.vatRate : 13,
   kitchenAlerts: Boolean(doc?.kitchenAlerts),
+  autoStock: Boolean(doc?.autoStock), // 📦 auto stock deduction (default OFF)
   hiddenPages: Array.isArray(doc?.hiddenPages) ? doc.hiddenPages.filter((p) => HIDEABLE_PAGES.includes(p)) : [],
   themeColor: HEX.test(doc?.themeColor || "") ? doc.themeColor.toLowerCase() : "",
   themeBg: HEX.test(doc?.themeBg || "") ? doc.themeBg.toLowerCase() : "",
@@ -45,6 +46,7 @@ router.put("/", requireManager, async (req, res) => {
     if (typeof req.body?.skipBeverageKot === "boolean") update.skipBeverageKot = req.body.skipBeverageKot;
     if (typeof req.body?.vatEnabled === "boolean") update.vatEnabled = req.body.vatEnabled;
     if (typeof req.body?.kitchenAlerts === "boolean") update.kitchenAlerts = req.body.kitchenAlerts;
+    if (typeof req.body?.autoStock === "boolean") update.autoStock = req.body.autoStock;
     if (req.body?.hiddenPages !== undefined) {
       if (!Array.isArray(req.body.hiddenPages) || req.body.hiddenPages.some((p) => typeof p !== "string")) {
         return res.status(400).json({ success: false, message: "Invalid sidebar list." });

@@ -19,9 +19,10 @@ interface Features {
   vatEnabled: boolean;
   vatRate: number;
   kitchenAlerts: boolean;
+  autoStock: boolean; // 📦 paid bills take drinks / others out of stock
 }
 
-const FALLBACK: Features = { skipBeverageKot: false, vatEnabled: false, vatRate: 13, kitchenAlerts: false };
+const FALLBACK: Features = { skipBeverageKot: false, vatEnabled: false, vatRate: 13, kitchenAlerts: false, autoStock: false };
 
 export default function FeatureSettings() {
   const [features, setFeatures] = useState<Features | null>(null);
@@ -74,7 +75,7 @@ export default function FeatureSettings() {
     }
   };
 
-  const toggle = (key: 'skipBeverageKot' | 'vatEnabled' | 'kitchenAlerts') => save({ [key]: !features?.[key] });
+  const toggle = (key: 'skipBeverageKot' | 'vatEnabled' | 'kitchenAlerts' | 'autoStock') => save({ [key]: !features?.[key] });
 
   const saveVatRate = () => {
     const rate = Number(vatInput);
@@ -146,6 +147,15 @@ export default function FeatureSettings() {
         on={features.kitchenAlerts}
         disabled={saving}
         onToggle={() => toggle('kitchenAlerts')}
+      />
+
+      <FeatureRow
+        icon={Boxes}
+        title="Take sold drinks & others out of stock automatically"
+        description="When ON: every PAID bill (Cash, eSewa, Khalti, Fonepay, split — and a Pending or Delivery bill when it gets paid) takes the sold quantity of its Beverage items (water, soft drinks, alcohol…) and Other items (cigarettes…) out of Stock. Food is never touched. The Stock item must have the SAME NAME as the menu item (e.g. menu “Coke” → stock “Coke”). A cancelled paid bill puts the stock back. Bills made while this is OFF are not counted."
+        on={features.autoStock}
+        disabled={saving}
+        onToggle={() => toggle('autoStock')}
       />
 
       <DevicePopups />

@@ -372,6 +372,9 @@ async function cancelBill(auth, billId, reasonRaw, { stage = "" } = {}) {
   bill.creditNoteNo = await nextCreditNoteNumber(auth.restaurantId, now);
   await bill.save();
 
+  // 📦 This bill took drinks / others out of Stock → put them back
+  await require("./stockAuto").restoreForBill(bill._id, auth.restaurantId);
+
   // The order behind it no longer counts as a sale — and leaves Create Bill / the table
   if (bill.orderId && mongoose.isValidObjectId(bill.orderId)) {
     const online = String(bill.tableNumber || "").startsWith(ONLINE_PREFIX);

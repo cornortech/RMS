@@ -137,6 +137,9 @@ const restaurantBillingSchema = mongoose.Schema({
     riderPhone: { type: String, default: "" },
     // ❌ Where the bill was cancelled: "Create Bill", "Pending", "Delivery" or "Paid"
     cancelStage: { type: String, default: "" },
+    // 📦 Auto stock: drinks / others of this bill were taken out of Stock (given back if cancelled)
+    stockDeducted: { type: Boolean, default: false },
+    stockMoves: { type: [{ _id: false, stockId: String, stockName: String, qty: Number }], default: [] },
     // ✏️ Every change made to the bill before it was paid (who, when, what, old → new total)
     editedAt: { type: Date, default: null },
     edits: {
