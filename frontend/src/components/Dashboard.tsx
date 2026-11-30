@@ -2145,7 +2145,7 @@ export default function Dashboard({ lang, setView, onViewInvoice }: DashboardPro
               <div className="relative mt-5 pt-3 border-t border-gray-100 text-xs font-semibold text-gray-600">
           <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
             <span>{T.allTime}</span>
-            <span>🍽️ {T.dineIn} {compact(dineInAllTime)}</span>
+            <span>🍽️ {lang === 'ne' ? 'डाइन-इन' : 'Dine-in'} {compact(dineInAllTime)}</span>
             <span>🛵 {T.deliveryLbl} {compact(deliveryAllTime)}</span>
           </span>
         </div>
