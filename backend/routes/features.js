@@ -14,7 +14,7 @@ const router = express.Router();
 // 🧭 Pages that can be hidden from the sidebar. Dashboard + Settings can never be hidden
 //    (so nobody can lock themselves out).
 const HIDEABLE_PAGES = [
-  "pos", "orders", "notifications", "delivery", "tables", "kitchen", "inventory", "stock",
+  "pos", "quickorder", "orders", "notifications", "delivery", "tables", "kitchen", "inventory", "stock",
   "createbill", "unpaidbill", "deliverybill", "totalorder", "foodcost", "billing", "staff", "attendance",
 ];
 const DEFAULTS = { skipBeverageKot: false, vatEnabled: false, vatRate: 13, kitchenAlerts: false, hiddenPages: [], themeColor: "", themeBg: "" };

@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   Loader2, GlassWater, CheckCircle2, AlertCircle, Percent, ChefHat, Bell,
-  PanelLeft, RotateCcw, ShoppingBag, ClipboardList, Bike, LayoutGrid, Flame, Utensils, Boxes,
+  PanelLeft, RotateCcw, ShoppingBag, ShoppingCart, ClipboardList, Bike, LayoutGrid, Flame, Utensils, Boxes,
   FilePlus, Clock, TrendingUp, ShieldCheck, Users, Fingerprint, Palette, Check,
 } from 'lucide-react';
 import { setHiddenPagesLocal } from '../utils/hiddenPages'; // 🧭 sidebar menu
@@ -269,8 +269,8 @@ function FeatureRow({
 //   Dashboard and Settings are always shown. Default: everything ON.
 // =====================================================================
 const ROLE_PAGES: Record<string, string[]> = {
-  Manager: ['dashboard', 'pos', 'inventory', 'billing', 'staff', 'settings', 'orders', 'tables', 'kitchen', 'createbill', 'totalorder', 'unpaidbill', 'deliverybill', 'stock', 'notifications', 'delivery', 'attendance', 'foodcost'],
-  Waiter: ['inventory', 'orders', 'pos', 'notifications', 'delivery'],
+  Manager: ['dashboard', 'quickorder', 'pos', 'inventory', 'billing', 'staff', 'settings', 'orders', 'tables', 'kitchen', 'createbill', 'totalorder', 'unpaidbill', 'deliverybill', 'stock', 'notifications', 'delivery', 'attendance', 'foodcost'],
+  Waiter: ['inventory', 'orders', 'quickorder', 'pos', 'notifications', 'delivery'],
   'Kitchen Staff': ['kitchen', 'stock', 'delivery', 'foodcost'],
   Cashier: ['createbill', 'tables', 'billing', 'totalorder', 'unpaidbill', 'deliverybill', 'stock', 'delivery', 'foodcost'],
 };
@@ -279,7 +279,8 @@ const MENU_GROUPS: { title: string; pages: { key: string; name: string; info: st
   {
     title: 'Operations',
     pages: [
-      { key: 'pos', name: 'Create Order', info: 'Waiters take orders', icon: ShoppingBag },
+      { key: 'quickorder', name: 'Create Order', info: 'Take an order straight away', icon: ShoppingCart },
+      { key: 'pos', name: 'Tables & Orders', info: 'Pick a table or customer, then take the order', icon: ShoppingBag },
       { key: 'orders', name: 'Orders', info: 'All running orders', icon: ClipboardList },
       { key: 'notifications', name: 'Notifications', info: 'Waiter calls from the table QR', icon: Bell },
       { key: 'delivery', name: 'Delivery', info: 'Online orders and riders', icon: Bike },
@@ -642,7 +643,7 @@ function ColorThemeSettings() {
         <div className="grid gap-4 sm:grid-cols-2">
           <div className="space-y-2 rounded-xl p-3 ring-1 ring-slate-100" style={{ background: 'var(--app-surface, #ffffff)' }}>
             <div className="flex items-center gap-3 rounded-xl bg-gradient-to-r from-purple-600 via-violet-600 to-indigo-600 px-3 py-2.5 text-[13px] font-semibold text-white shadow-lg shadow-purple-500/25">
-              <ShoppingBag className="h-[18px] w-[18px]" /> Create Order
+              <ShoppingBag className="h-[18px] w-[18px]" /> Tables & Orders
             </div>
             <div className="flex items-center gap-3 rounded-xl px-3 py-2.5 text-[13px] font-semibold text-slate-600">
               <ClipboardList className="h-[18px] w-[18px] text-slate-400" /> Orders

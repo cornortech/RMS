@@ -20,6 +20,8 @@ import UnpaidBill from './components/UnPaidBill';
 import StockManagement from './components/StockManagement';
 import Dashboard from './components/Dashboard';
 import OrderFloor from './components/OrderFloor'; // 🍽️ Tables & Orders board → Create Order → Bill
+import QuickOrder from './components/QuickOrder'; // 🛒 Create Order (opens the order screen straight away)
+import { ShoppingCart } from 'lucide-react';
 import MenuManager from './components/MenuManager';
 import BillingManager from './components/BillingManager';
 import LoginScreen from './components/LoginScreen';
@@ -54,7 +56,7 @@ type Lang = 'en' | 'ne';
 type StaffRole = 'Manager' | 'Waiter' | 'Kitchen Staff' | 'Cashier';
 
 type AppView =
-  | 'dashboard' | 'pos' | 'inventory' | 'billing' | 'staff' | 'settings'
+  | 'dashboard' | 'pos' | 'quickorder' | 'inventory' | 'billing' | 'staff' | 'settings'
   | 'orders' | 'tables' | 'kitchen' | 'createbill' | 'totalorder'
 | 'unpaidbill' | 'deliverybill' | 'stock' | 'notifications' | 'delivery' | 'attendance' | 'foodcost';
 
@@ -67,12 +69,12 @@ interface RoleConfig {
 const ROLE_ACCESS: Record<StaffRole, RoleConfig> = {
   Manager: {
     label: 'Manager',
-    pages: ['dashboard', 'pos', 'inventory', 'billing', 'staff', 'settings', 'orders', 'tables', 'kitchen', 'createbill', 'totalorder', 'unpaidbill', 'deliverybill', 'stock','notifications','delivery', 'attendance', 'foodcost'],
+    pages: ['dashboard', 'quickorder', 'pos', 'inventory', 'billing', 'staff', 'settings', 'orders', 'tables', 'kitchen', 'createbill', 'totalorder', 'unpaidbill', 'deliverybill', 'stock','notifications','delivery', 'attendance', 'foodcost'],
     defaultView: 'dashboard',
   },
   Waiter: {
     label: 'Waiter',
-    pages: ['inventory', 'orders', 'pos','notifications','delivery'],
+    pages: ['inventory', 'orders', 'quickorder', 'pos','notifications','delivery'],
     defaultView: 'pos',
   },
   'Kitchen Staff': {
@@ -145,7 +147,8 @@ const NAV_GROUPS: { key: NavGroupKey; label: { en: string; ne: string } }[] = [
 const NAV_ITEMS: NavItem[] = [
   { view: 'dashboard', icon: LayoutDashboard, group: 'overview', label: { en: 'Dashboard', ne: 'ड्यासबोर्ड' } },
 
-  { view: 'pos', icon: ShoppingBag, group: 'operations', label: { en: 'Create Order', ne: 'अर्डर बनाउनुहोस्' } },
+  { view: 'quickorder', icon: ShoppingCart, group: 'operations', label: { en: 'Create Order', ne: 'अर्डर बनाउनुहोस्' } },
+  { view: 'pos', icon: ShoppingBag, group: 'operations', label: { en: 'Tables & Orders', ne: 'टेबल र अर्डरहरू' } },
   { view: 'orders', icon: ClipboardList, group: 'operations', label: { en: 'Orders', ne: 'अर्डरहरू' } },
      { view: 'notifications', icon: Bell, group: 'operations', label: { en: 'Notifications', ne: 'सूचनाहरू' } },
        { view: 'delivery', icon: Bike, group: 'operations', label: { en: 'Delivery', ne: 'डेलिभरी' } },
@@ -1477,6 +1480,8 @@ const { lang, setLang } = useLang();
             {currentView === 'dashboard' && canAccess('dashboard') && <Dashboard lang={lang} setView={setCurrentView} />}
 
             {currentView === 'pos' && canAccess('pos') && <OrderFloor lang={lang} />}
+
+            {currentView === 'quickorder' && canAccess('quickorder') && <QuickOrder lang={lang} />}
 
             {currentView === 'totalorder' && canAccess('totalorder') && (
               <TotalOrder restaurantId={activeRESTAURANTName} />
