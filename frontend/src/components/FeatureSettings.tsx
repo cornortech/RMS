@@ -152,7 +152,7 @@ export default function FeatureSettings() {
       <FeatureRow
         icon={Boxes}
         title="Take sold drinks & others out of stock automatically"
-        description="When ON: every PAID bill (Cash, eSewa, Khalti, Fonepay, split — and a Pending or Delivery bill when it gets paid) takes the sold quantity of its Beverage items (water, soft drinks, alcohol…) and Other items (cigarettes…) out of Stock. Food is never touched. The Stock item must have the SAME NAME as the menu item (e.g. menu “Coke” → stock “Coke”). A cancelled paid bill puts the stock back. Bills made while this is OFF are not counted."
+        description="When ON: as soon as a bill is made — paid (Cash, eSewa, Khalti, Fonepay, split), Pending or Delivery — the quantity of its Beverage items (water, soft drinks, alcohol…) and Other items (cigarettes…) is taken out of Stock. Food is never touched. Changing a Pending / Delivery bill corrects the stock, and a cancelled bill puts it back. The Stock item must have the SAME NAME as the menu item (e.g. menu “Coke” → stock “Coke”). Bills made while this is OFF are not counted."
         on={features.autoStock}
         disabled={saving}
         onToggle={() => toggle('autoStock')}

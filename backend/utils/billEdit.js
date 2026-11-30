@@ -327,6 +327,8 @@ async function editBill(req) {
 
   await syncOrderItems(auth.restaurantId, bill.orderId, items, { deliveryCharge: totals.deliveryCharge, allowOnline: !!dlvMatch });
   if (dlv) await syncDeliveryOrder(dlv, items, totals);
+  // 📦 Items changed → correct the stock (old items back, new items out)
+  await require("./stockAuto").resyncForBill(bill._id, auth.restaurantId);
   return { bill: updated, changed: true };
 }
 

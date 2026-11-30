@@ -1,13 +1,14 @@
 // =====================================================================
 // 📦 AUTOMATIC STOCK DEDUCTION  (Settings → Features → "Take sold drinks & others out of stock")
-//   When a bill is PAID (Cash / wallets / split — also a Pending or Delivery bill
-//   when it gets paid) the sold quantity of every
+//   As soon as a bill is MADE — paid (Cash / wallets / split) OR Pending OR Delivery
+//   (the items are already used) — the sold quantity of every
 //     • Beverage item   (water, soft drinks, alcohol …)
 //     • Other item      (cigarettes …)
 //   is taken off the matching item in Stock (same name as on the Menu).
 //   Food is NEVER touched.
 //   • Each bill is counted only ONCE (it is marked "stockDeducted").
-//   • A cancelled paid bill puts the stock BACK (exactly what was taken).
+//   • A Pending / Delivery bill that is CHANGED (items added / removed) → stock is corrected.
+//   • A CANCELLED bill puts the stock BACK (exactly what was taken).
 //   • Switch OFF (default) → nothing happens.
 //   • It never stops a bill: any problem here is only written to the log.
 // =====================================================================
@@ -50,13 +51,13 @@ async function moveStock(restaurantId, stockId, change) {
   return 0;
 }
 
-/** Take the sold drinks / others of a PAID bill out of stock (once). */
-async function deductForBill(billId, restaurantId) {
+/** Take the drinks / others of a bill (paid, Pending or Delivery) out of stock (once). */
+async function deductForBill(billId, restaurantId, { force = false } = {}) {
   try {
-    if (!(await isOn(restaurantId))) return null;
+    if (!force && !(await isOn(restaurantId))) return null;
     // Claim the bill in ONE step → it can never be counted twice
     const bill = await Bill.findOneAndUpdate(
-      { _id: billId, restaurantId, status: T({ $ne: "Cancelled" }), paidAt: T({ $ne: null }), stockDeducted: T({ $ne: true }) },
+      { _id: billId, restaurantId, status: T({ $ne: "Cancelled" }), stockDeducted: T({ $ne: true }) },
       { $set: { stockDeducted: true } },
       { new: true }
     ).lean();
@@ -114,4 +115,17 @@ async function restoreForBill(billId, restaurantId) {
   }
 }
 
-module.exports = { deductForBill, restoreForBill, STOCK_CATEGORIES };
+/** A Pending / Delivery bill was changed → give back the old items, take the new ones. */
+async function resyncForBill(billId, restaurantId) {
+  try {
+    const b = await Bill.findOne({ _id: billId, restaurantId }).select("stockDeducted").lean();
+    if (!b?.stockDeducted) return null; // this bill never took stock → leave it
+    await restoreForBill(billId, restaurantId);
+    return deductForBill(billId, restaurantId, { force: true });
+  } catch (e) {
+    console.error("⚠️ stock re-count failed:", e.message);
+    return null;
+  }
+}
+
+module.exports = { deductForBill, restoreForBill, resyncForBill, STOCK_CATEGORIES };

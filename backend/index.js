@@ -1381,8 +1381,8 @@ app.post("/api/bills", requireAuth, async (req, res) => {
             });
         }
 
-        // 📦 Paid bill → take its drinks / others out of Stock (only if the switch is ON)
-        if (newBill.paidAt) await stockAuto.deductForBill(newBill._id, restaurantId);
+        // 📦 Bill made (paid, Pending or Delivery) → take its drinks / others out of Stock (only if the switch is ON)
+        await stockAuto.deductForBill(newBill._id, restaurantId);
 
         return res.status(201).json({
             success: true,
@@ -1511,8 +1511,7 @@ app.patch("/api/bills/:id", requireAuth, async (req, res) => {
             updatedBill.paidAt = new Date();
             await Bill.updateOne({ _id: updatedBill._id, paidAt: null }, { $set: { paidAt: updatedBill.paidAt } });
         }
-        // 📦 Pending / Delivery bill paid now → take its drinks / others out of Stock (switch ON only)
-        if (updatedBill.paidAt) await stockAuto.deductForBill(updatedBill._id, updatedBill.restaurantId);
+
 
         return res.status(200).json({
             success: true,
