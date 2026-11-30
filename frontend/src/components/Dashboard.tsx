@@ -1931,33 +1931,34 @@ export default function Dashboard({ lang, setView, onViewInvoice }: DashboardPro
         )}
         {!billsLoading && (
           <div className="mt-3 flex items-center gap-2">
-            <GrowthPill pct={todayVsYesterday} />
-            <span className="text-xs font-medium text-gray-600">{T.vsYesterday}</span>
+                    {!billsLoading && (
+          <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold">
+            {/* 📊 Today (paid bills, 5 AM → 4:59 AM) */}
+            <span className="rounded-full border border-violet-200 bg-white/80 px-2.5 py-1 text-violet-800">
+              🍽️ {lang === 'ne' ? 'डाइन-इन' : 'Dine-in'}: {formatNPR(todayData.dine)}
+            </span>
+            <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-800">
+              🍛 {lang === 'ne' ? 'खाना' : 'Food'}: {formatNPR(todayBreakdown.food)} · {todayBreakdown.foodQty}
+            </span>
+            <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-sky-800">
+              🥤 {lang === 'ne' ? 'पेय पदार्थ' : 'Beverages'}: {formatNPR(todayBreakdown.beverage)} · {todayBreakdown.beverageQty}
+            </span>
+            <span className="rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-slate-700">
+              🧾 {lang === 'ne' ? 'अन्य' : 'Others'}: {formatNPR(todayBreakdown.others)} · {todayBreakdown.othersQty}
+            </span>
+            <span className="rounded-full border border-rose-200 bg-rose-50 px-2.5 py-1 text-rose-800">
+              🏷️ {lang === 'ne' ? 'छुट' : 'Discount'}: {formatNPR(todayBreakdown.discount)}
+            </span>
+            <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-amber-800">
+              🛵 {lang === 'ne' ? 'डेलिभरी शुल्क' : 'Delivery Charge'}: {formatNPR(todayBreakdown.deliveryCharge)}
+            </span>
+            <span className="rounded-full border border-fuchsia-200 bg-fuchsia-50 px-2.5 py-1 text-fuchsia-800">
+              🌐 {lang === 'ne' ? 'अनलाइन अर्डर' : 'Online Orders'}: {formatNPR(todayBreakdown.online)}
+            </span>
           </div>
         )}
-        {/* 📊 Today's breakdown (paid bills, 5 AM → 4:59 AM) */}
-        {!billsLoading && (
-          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-6">
-            {(() => {
-              const L = (en: string, ne: string) => (lang === 'ne' ? ne : en);
-              const n = (v: number, one: string, many: string) => `${v} ${v === 1 ? one : many}`;
-              const tiles = [
-                { k: 'dine', icon: '🍽️', label: L('Dine-in', 'डाइन-इन'), value: todayData.dine, sub: '', span: 'sm:col-span-3', tone: 'border-violet-200 bg-white/80 text-violet-800' },
-                { k: 'online', icon: '🌐', label: L('Online Orders', 'अनलाइन अर्डर'), value: todayBreakdown.online, sub: n(todayBreakdown.onlineCount, 'order', 'orders'), span: 'sm:col-span-3', tone: 'border-fuchsia-200 bg-fuchsia-50 text-fuchsia-800' },
-                { k: 'food', icon: '🍛', label: L('Food', 'खाना'), value: todayBreakdown.food, sub: n(todayBreakdown.foodQty, 'item', 'items'), span: 'sm:col-span-2', tone: 'border-emerald-200 bg-emerald-50 text-emerald-800' },
-                { k: 'bev', icon: '🥤', label: L('Beverages', 'पेय पदार्थ'), value: todayBreakdown.beverage, sub: n(todayBreakdown.beverageQty, 'item', 'items'), span: 'sm:col-span-2', tone: 'border-sky-200 bg-sky-50 text-sky-800' },
-                { k: 'other', icon: '🧾', label: L('Others', 'अन्य'), value: todayBreakdown.others, sub: n(todayBreakdown.othersQty, 'item', 'items'), span: 'sm:col-span-2', tone: 'border-slate-200 bg-slate-50 text-slate-700' },
-                { k: 'disc', icon: '🏷️', label: L('Discount', 'छुट'), value: todayBreakdown.discount, sub: n(todayBreakdown.discountBills, 'bill', 'bills'), span: 'sm:col-span-3', tone: 'border-rose-200 bg-rose-50 text-rose-800' },
-                { k: 'dlv', icon: '🛵', label: L('Delivery Charge', 'डेलिभरी शुल्क'), value: todayBreakdown.deliveryCharge, sub: n(todayBreakdown.deliveryBills, 'bill', 'bills'), span: 'sm:col-span-3', tone: 'border-amber-200 bg-amber-50 text-amber-800' },
-              ];
-              return tiles.map((t) => (
-                <div key={t.k} className={`min-w-0 rounded-2xl border px-3 py-2 ${t.span} ${t.tone}`}>
-                  <p className="truncate text-[11px] font-bold">{t.icon} {t.label}</p>
-                  <p className="truncate font-mono text-sm font-extrabold tabular-nums">{formatNPR(t.value)}</p>
-                  {t.sub && <p className="text-[10px] font-semibold opacity-75">{t.sub}</p>}
-                </div>
-              ));
-            })()}
+            <GrowthPill pct={todayVsYesterday} />
+            <span className="text-xs font-medium text-gray-600">{T.vsYesterday}</span>
           </div>
         )}
       </div>
