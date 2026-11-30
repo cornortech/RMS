@@ -1499,23 +1499,36 @@ export default function Dashboard({ lang, setView, onViewInvoice }: DashboardPro
     })();
   }, [restaurantId]);
 
-  const todayFoodBev = useMemo(() => {
+  // 📊 TODAY'S BREAKDOWN — the same PAID bills as the Total above, business day 5 AM → 4:59 AM.
+  //   Food / Beverages / Others = items sold (menu price, before discount & VAT) + how many
+  //     Food = Main Course + Appetizer + Dessert + Side (+ Combo) · Others = "Other" and items not on the menu
+  //   Discount = discount given · Delivery Charge = delivery charges collected
+  //   Online Orders = paid online orders (full bill)
+  const todayBreakdown = useMemo(() => {
     const todayKey = localKey(daysAgo(0));
-    let food = 0;
-    let beverage = 0;
+    const FOOD = ['food', 'main course', 'appetizer', 'appetizers', 'dessert', 'desserts', 'side', 'sides', 'combo'];
+    const BEVERAGE = ['beverage', 'beverages', 'drink', 'drinks'];
+    const r = { food: 0, foodQty: 0, beverage: 0, beverageQty: 0, others: 0, othersQty: 0, discount: 0, discountBills: 0, deliveryCharge: 0, deliveryBills: 0, online: 0, onlineCount: 0 };
+    const money = (n: number) => Math.round(n * 100) / 100;
     invoices.forEach((inv) => {
-      if (!countsAsRevenue(inv) || isOnlineBill(inv) || revenueDay(inv) !== todayKey) return;
-      const lines = inv.items || [];
-      const itemsSum = lines.reduce((s, l) => s + (Number(l.totalPrice) || 0), 0);
-      if (itemsSum <= 0) return;
-      const share = inv.grandTotal / itemsSum;
-      lines.forEach((l) => {
-        const amount = (Number(l.totalPrice) || 0) * share;
-        if (menuCategory[String(l.name || '').trim().toLowerCase()] === 'Beverage') beverage += amount;
-        else food += amount;
+      if (!countsAsRevenue(inv) || revenueDay(inv) !== todayKey) return;
+      (inv.items || []).forEach((l) => {
+        // online lines look like "Momo + Extra cheese" → the menu item is "Momo"
+        const name = String(l.name || '').split(' + ')[0].trim().toLowerCase();
+        const cat = String(menuCategory[name] || '').trim().toLowerCase();
+        const amount = Number(l.totalPrice) || 0;
+        const qty = Number(l.quantity) || 0;
+        if (BEVERAGE.includes(cat)) { r.beverage += amount; r.beverageQty += qty; }
+        else if (FOOD.includes(cat)) { r.food += amount; r.foodQty += qty; }
+        else { r.others += amount; r.othersQty += qty; }
       });
+      const discount = money(Math.max(0, inv.subtotal - inv.taxableAmount));
+      const charge = money(Math.max(0, inv.grandTotal - inv.taxableAmount - inv.vatAmount));
+      if (discount > 0) { r.discount += discount; r.discountBills += 1; }
+      if (charge > 0) { r.deliveryCharge += charge; r.deliveryBills += 1; }
+      if (isOnlineBill(inv)) { r.online += inv.grandTotal; r.onlineCount += 1; }
     });
-    return { food, beverage };
+    return r;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [invoices, menuCategory]);
   const yesterdayData = dayTotals.get(localKey(daysAgo(1))) || { total: 0, count: 0 };
@@ -1918,24 +1931,33 @@ export default function Dashboard({ lang, setView, onViewInvoice }: DashboardPro
         )}
         {!billsLoading && (
           <div className="mt-3 flex items-center gap-2">
-                    {!billsLoading && (
-          <div className="mt-3 flex flex-wrap gap-2 text-xs font-semibold">
-            <span className="rounded-full border border-violet-200 bg-white/80 px-2.5 py-1 text-violet-800">
-              🍽️ {T.dineIn}: {formatNPR(todayData.dine)}
-            </span>
-            <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-1 text-amber-800">
-              🛵 {T.deliveryLbl}: {formatNPR(todayData.delivery)}
-            </span>
-                        <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-emerald-800">
-              🍛 {T.foodLbl}: {formatNPR(todayFoodBev.food)}
-            </span>
-            <span className="rounded-full border border-sky-200 bg-sky-50 px-2.5 py-1 text-sky-800">
-              🥤 {T.beverageLbl}: {formatNPR(todayFoodBev.beverage)}
-            </span>
-          </div>
-        )}
             <GrowthPill pct={todayVsYesterday} />
             <span className="text-xs font-medium text-gray-600">{T.vsYesterday}</span>
+          </div>
+        )}
+        {/* 📊 Today's breakdown (paid bills, 5 AM → 4:59 AM) */}
+        {!billsLoading && (
+          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-6">
+            {(() => {
+              const L = (en: string, ne: string) => (lang === 'ne' ? ne : en);
+              const n = (v: number, one: string, many: string) => `${v} ${v === 1 ? one : many}`;
+              const tiles = [
+                { k: 'dine', icon: '🍽️', label: L('Dine-in', 'डाइन-इन'), value: todayData.dine, sub: '', span: 'sm:col-span-3', tone: 'border-violet-200 bg-white/80 text-violet-800' },
+                { k: 'online', icon: '🌐', label: L('Online Orders', 'अनलाइन अर्डर'), value: todayBreakdown.online, sub: n(todayBreakdown.onlineCount, 'order', 'orders'), span: 'sm:col-span-3', tone: 'border-fuchsia-200 bg-fuchsia-50 text-fuchsia-800' },
+                { k: 'food', icon: '🍛', label: L('Food', 'खाना'), value: todayBreakdown.food, sub: n(todayBreakdown.foodQty, 'item', 'items'), span: 'sm:col-span-2', tone: 'border-emerald-200 bg-emerald-50 text-emerald-800' },
+                { k: 'bev', icon: '🥤', label: L('Beverages', 'पेय पदार्थ'), value: todayBreakdown.beverage, sub: n(todayBreakdown.beverageQty, 'item', 'items'), span: 'sm:col-span-2', tone: 'border-sky-200 bg-sky-50 text-sky-800' },
+                { k: 'other', icon: '🧾', label: L('Others', 'अन्य'), value: todayBreakdown.others, sub: n(todayBreakdown.othersQty, 'item', 'items'), span: 'sm:col-span-2', tone: 'border-slate-200 bg-slate-50 text-slate-700' },
+                { k: 'disc', icon: '🏷️', label: L('Discount', 'छुट'), value: todayBreakdown.discount, sub: n(todayBreakdown.discountBills, 'bill', 'bills'), span: 'sm:col-span-3', tone: 'border-rose-200 bg-rose-50 text-rose-800' },
+                { k: 'dlv', icon: '🛵', label: L('Delivery Charge', 'डेलिभरी शुल्क'), value: todayBreakdown.deliveryCharge, sub: n(todayBreakdown.deliveryBills, 'bill', 'bills'), span: 'sm:col-span-3', tone: 'border-amber-200 bg-amber-50 text-amber-800' },
+              ];
+              return tiles.map((t) => (
+                <div key={t.k} className={`min-w-0 rounded-2xl border px-3 py-2 ${t.span} ${t.tone}`}>
+                  <p className="truncate text-[11px] font-bold">{t.icon} {t.label}</p>
+                  <p className="truncate font-mono text-sm font-extrabold tabular-nums">{formatNPR(t.value)}</p>
+                  {t.sub && <p className="text-[10px] font-semibold opacity-75">{t.sub}</p>}
+                </div>
+              ));
+            })()}
           </div>
         )}
       </div>
