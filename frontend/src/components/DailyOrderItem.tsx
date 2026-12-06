@@ -81,6 +81,31 @@ const billsToSales = (bills: any[]): Order[] =>
       deliveryCharge: Number(b.deliveryCharge) || 0,
     }));
 
+// 📊 SALES SUMMARY for one day (same rules as the Dashboard "Daily Revenue")
+//   Food / Beverages / Others = items sold at menu price (before discount & VAT) + how many
+//     Food = Main Course, Appetizer, Dessert, Side, Combo · Beverages = Beverage · Others = "Other" + items not on the menu
+//   Discount · Delivery Charge · Online Orders = paid online orders (full bill)
+const FOOD_CATS = ["food", "main course", "appetizer", "appetizers", "dessert", "desserts", "side", "sides", "combo"];
+const BEV_CATS = ["beverage", "beverages", "drink", "drinks"];
+const salesSummary = (orders: Order[], menuCategory: Record<string, string>) => {
+  const r = { food: 0, foodQty: 0, beverage: 0, beverageQty: 0, others: 0, othersQty: 0, discount: 0, delivery: 0, deliveryBills: 0, online: 0, onlineCount: 0 };
+  orders.forEach((o) => {
+    (o.items || []).forEach((it) => {
+      // online lines look like "Momo + Extra cheese" → the menu item is "Momo"
+      const cat = String(menuCategory[String(it.itemName || "").split(" + ")[0].trim().toLowerCase()] || "").trim().toLowerCase();
+      const qty = Number(it.quantity) || 0;
+      const amount = (Number(it.itemPrice) || 0) * qty;
+      if (BEV_CATS.includes(cat)) { r.beverage += amount; r.beverageQty += qty; }
+      else if (FOOD_CATS.includes(cat)) { r.food += amount; r.foodQty += qty; }
+      else { r.others += amount; r.othersQty += qty; }
+    });
+    r.discount += Number(o.discount) || 0;
+    if ((Number(o.deliveryCharge) || 0) > 0) { r.delivery += Number(o.deliveryCharge); r.deliveryBills += 1; }
+    if (String(o.tableNumber ?? "").startsWith("Delivery DLV-")) { r.online += Number(o.totalAmount) || 0; r.onlineCount += 1; }
+  });
+  return r;
+};
+
 interface TotalOrderProps {
   restaurantId?: string;
 }
@@ -276,6 +301,28 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
   );
   const grandTotal = useMemo(() => ordersForSelectedDate.reduce((sum, o) => sum + (Number(o.totalAmount) || 0), 0), [ordersForSelectedDate]);
 
+  // 📊 Menu categories (to split the sales into Food / Beverages / Others)
+  const [menuCategory, setMenuCategory] = useState<Record<string, string>>({});
+  const loadMenuCategories = async () => {
+    try {
+      const res = await fetch(`${API_BASE_URL}/menu`);
+      const json = await res.json();
+      if (!res.ok || !json.success) return;
+      const map: Record<string, string> = {};
+      (json.data || []).forEach((m: any) => {
+        if (m?.itemName) map[String(m.itemName).trim().toLowerCase()] = String(m.category || "");
+      });
+      setMenuCategory(map);
+    } catch {
+      /* menu not loaded → items count as Others */
+    }
+  };
+  useEffect(() => {
+    loadMenuCategories();
+  }, []);
+  useLiveRefresh(["menu"], loadMenuCategories);
+  const daySummary = useMemo(() => salesSummary(ordersForSelectedDate, menuCategory), [ordersForSelectedDate, menuCategory]);
+
   const totalOrdersCount = ordersForSelectedDate.length;
 
   const totalRevenueAllTime = useMemo(() => dailySummaries.reduce((sum, day) => sum + day.totalAmount, 0), [dailySummaries]);
@@ -317,6 +364,19 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
         ["", "VAT", "", "", dayOrders.reduce((t, o) => t + (o.vat || 0), 0)],
         ["", "Delivery charge", "", "", dayOrders.reduce((t, o) => t + (o.deliveryCharge || 0), 0)],
         ["", "GRAND TOTAL (collected)", "", "", dayOrders.reduce((t, o) => t + (Number(o.totalAmount) || 0), 0)],
+        ...(() => {
+          const sm = salesSummary(dayOrders, menuCategory);
+          return [
+            [],
+            ["", "SALES SUMMARY", "Qty", "", "Amount (Rs.)"],
+            ["", "Food amount", sm.foodQty, "", sm.food],
+            ["", "Beverages amount", sm.beverageQty, "", sm.beverage],
+            ["", "Others amount", sm.othersQty, "", sm.others],
+            ["", "Discount amount", "", "", sm.discount],
+            ["", "Delivery charge", sm.deliveryBills, "", sm.delivery],
+            ["", "Online orders amount", sm.onlineCount, "", sm.online],
+          ];
+        })(),
       ];
       const wsItems = XLSX.utils.aoa_to_sheet(itemRows);
       wsItems["!cols"] = [{ wch: 6 }, { wch: 34 }, { wch: 8 }, { wch: 14 }, { wch: 16 }];
@@ -791,6 +851,28 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
                       <span>Grand Total</span>
                       <span>Rs. {grandTotal.toFixed(2)}</span>
                     </div>
+
+                    {/* 📊 Sales summary (same as the Dashboard "Daily Revenue") */}
+                    <div className="divider" style={{ borderTop: "1px dashed #000", margin: "10px 0" }} />
+                    <div style={{ textAlign: "center", fontWeight: "bold", fontSize: "11px", letterSpacing: "1px", marginBottom: "4px" }}>
+                      SALES SUMMARY
+                    </div>
+                    {[
+                      ["Food", daySummary.food, `${daySummary.foodQty} ${daySummary.foodQty === 1 ? "item" : "items"}`],
+                      ["Beverages", daySummary.beverage, `${daySummary.beverageQty} ${daySummary.beverageQty === 1 ? "item" : "items"}`],
+                      ["Others", daySummary.others, `${daySummary.othersQty} ${daySummary.othersQty === 1 ? "item" : "items"}`],
+                      ["Discount", daySummary.discount, ""],
+                      ["Delivery Charge", daySummary.delivery, daySummary.deliveryBills ? `${daySummary.deliveryBills} ${daySummary.deliveryBills === 1 ? "bill" : "bills"}` : ""],
+                      ["Online Orders", daySummary.online, `${daySummary.onlineCount} ${daySummary.onlineCount === 1 ? "order" : "orders"}`],
+                    ].map(([label, v, note]) => (
+                      <div key={String(label)} style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", fontSize: "11px", padding: "1px 0" }}>
+                        <span>
+                          {label}
+                          {note ? <span style={{ fontSize: "9px", color: "#555" }}> ({note})</span> : null}
+                        </span>
+                        <span style={{ fontWeight: "bold" }}>Rs. {Number(v).toFixed(2)}</span>
+                      </div>
+                    ))}
 
                     <div className="divider" style={{ borderTop: "1px dashed #000", margin: "10px 0" }} />
 
