@@ -48,7 +48,9 @@ export function useHiddenPages(restaurantKey: string) {
       const res = await fetch(`${API_BASE}/api/features`);
       const json = await res.json().catch(() => ({}));
       if (res.ok && json.success && Array.isArray(json.data?.hiddenPages) && currentOwner === owner) {
-        setHiddenPagesLocal(json.data.hiddenPages);
+        // 🛡️ pages turned OFF by the Super Admin are hidden too (the restaurant cannot turn them on)
+        const byAdmin: string[] = Array.isArray(json.data?.adminDisabledPages) ? json.data.adminDisabledPages : [];
+        setHiddenPagesLocal([...new Set([...json.data.hiddenPages, ...byAdmin])]);
       }
     } catch {
       /* offline → keep what this device has for this restaurant */

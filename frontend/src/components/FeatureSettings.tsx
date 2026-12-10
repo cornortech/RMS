@@ -278,14 +278,14 @@ function FeatureRow({
 //   OFF = the page is hidden from the sidebar for EVERY staff member and can't be opened.
 //   Dashboard and Settings are always shown. Default: everything ON.
 // =====================================================================
-const ROLE_PAGES: Record<string, string[]> = {
+export const ROLE_PAGES: Record<string, string[]> = {
   Manager: ['dashboard', 'quickorder', 'pos', 'inventory', 'billing', 'staff', 'settings', 'orders', 'tables', 'kitchen', 'createbill', 'totalorder', 'unpaidbill', 'deliverybill', 'stock', 'notifications', 'delivery', 'attendance', 'foodcost'],
   Waiter: ['inventory', 'orders', 'quickorder', 'pos', 'notifications', 'delivery'],
   'Kitchen Staff': ['kitchen', 'stock', 'delivery', 'foodcost'],
   Cashier: ['createbill', 'tables', 'billing', 'totalorder', 'unpaidbill', 'deliverybill', 'stock', 'delivery', 'foodcost'],
 };
 
-const MENU_GROUPS: { title: string; pages: { key: string; name: string; info: string; icon: React.ElementType }[] }[] = [
+export const MENU_GROUPS: { title: string; pages: { key: string; name: string; info: string; icon: React.ElementType }[] }[] = [
   {
     title: 'Operations',
     pages: [
@@ -323,6 +323,7 @@ const ALL_KEYS = MENU_GROUPS.flatMap((g) => g.pages.map((p) => p.key));
 
 function SidebarMenuSettings() {
   const [hidden, setHidden] = useState<string[] | null>(null);
+  const [adminOff, setAdminOff] = useState<string[]>([]); // 🛡️ turned OFF by the Super Admin (locked)
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -332,6 +333,7 @@ function SidebarMenuSettings() {
         const res = await fetch(FEATURES_URL);
         const json = await res.json();
         setHidden(Array.isArray(json?.data?.hiddenPages) ? json.data.hiddenPages : []);
+        setAdminOff(Array.isArray(json?.data?.adminDisabledPages) ? json.data.adminDisabledPages : []);
       } catch {
         setHidden([]);
       }
@@ -346,7 +348,7 @@ function SidebarMenuSettings() {
 
   const save = async (next: string[]) => {
     if (saving || !hidden) return;
-    const lost = emptyRoles(next);
+    const lost = emptyRoles([...next, ...adminOff]);
     if (lost.length) {
       setMsg({ ok: false, text: `${lost.join(', ')} would have no pages left. Keep at least one of their pages ON.` });
       return;
@@ -364,8 +366,10 @@ function SidebarMenuSettings() {
       const json = await res.json().catch(() => ({}));
       if (!res.ok || !json.success) throw new Error(json.message || 'Could not save.');
       const saved: string[] = json.data?.hiddenPages || [];
+      const locked: string[] = Array.isArray(json.data?.adminDisabledPages) ? json.data.adminDisabledPages : adminOff;
       setHidden(saved);
-      setHiddenPagesLocal(saved); // this screen's sidebar changes at once
+      setAdminOff(locked);
+      setHiddenPagesLocal([...new Set([...saved, ...locked])]); // this screen's sidebar changes at once
       setMsg({ ok: true, text: 'Saved. The sidebar is updated for all staff.' });
     } catch (e: any) {
       setHidden(before);
@@ -383,8 +387,13 @@ function SidebarMenuSettings() {
     );
   }
 
-  const shown = ALL_KEYS.filter((k) => !hidden.includes(k)).length;
-  const toggle = (key: string) => save(hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key]);
+  // Only the pages the Super Admin allows can be switched here
+  const allowedKeys = ALL_KEYS.filter((k) => !adminOff.includes(k));
+  const shown = allowedKeys.filter((k) => !hidden.includes(k)).length;
+  const toggle = (key: string) => {
+    if (adminOff.includes(key)) return;
+    save(hidden.includes(key) ? hidden.filter((k) => k !== key) : [...hidden, key]);
+  };
   const usedBy = (key: string) => Object.entries(ROLE_PAGES).filter(([, p]) => p.includes(key)).map(([r]) => r);
 
   return (
@@ -401,21 +410,30 @@ function SidebarMenuSettings() {
             </p>
             <div className="mt-2 flex items-center gap-2">
               <div className="h-1.5 w-28 overflow-hidden rounded-full bg-slate-100">
-                <div className="h-full rounded-full bg-purple-600 transition-all" style={{ width: `${(shown / ALL_KEYS.length) * 100}%` }} />
+                <div className="h-full rounded-full bg-purple-600 transition-all" style={{ width: `${allowedKeys.length ? (shown / allowedKeys.length) * 100 : 0}%` }} />
               </div>
-              <span className="text-[11px] font-bold text-slate-500">{shown} of {ALL_KEYS.length} pages shown</span>
+              <span className="text-[11px] font-bold text-slate-500">{shown} of {allowedKeys.length} pages shown</span>
             </div>
           </div>
         </div>
         <button
           type="button"
           onClick={() => save([])}
-          disabled={saving || hidden.length === 0}
+          disabled={saving || hidden.filter((k) => !adminOff.includes(k)).length === 0}
           className="flex shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-purple-200 px-3 py-2 text-xs font-bold text-purple-700 hover:bg-purple-50 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <RotateCcw className="h-3.5 w-3.5" /> Show all
         </button>
       </div>
+
+      {adminOff.length > 0 && (
+        <p className="mt-4 flex items-start gap-2 rounded-xl bg-slate-50 px-3 py-2.5 text-xs text-slate-600 ring-1 ring-slate-200">
+          <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" />
+          <span>
+            <b>{adminOff.length} {adminOff.length === 1 ? 'page is' : 'pages are'} not included in your plan</b> (turned off by Atithi RMS). Contact Atithi RMS support to turn {adminOff.length === 1 ? 'it' : 'them'} on.
+          </span>
+        </p>
+      )}
 
       <div className="mt-5 space-y-5">
         {MENU_GROUPS.map((g) => (
@@ -423,7 +441,8 @@ function SidebarMenuSettings() {
             <p className="mb-2 text-[10px] font-extrabold uppercase tracking-[0.2em] text-slate-400">{g.title}</p>
             <div className="grid gap-2 sm:grid-cols-2">
               {g.pages.map((p) => {
-                const on = !hidden.includes(p.key);
+                const locked = adminOff.includes(p.key);
+                const on = !locked && !hidden.includes(p.key);
                 const Icon = p.icon;
                 return (
                   <button
@@ -431,11 +450,17 @@ function SidebarMenuSettings() {
                     type="button"
                     role="switch"
                     aria-checked={on}
-                    aria-label={`${p.name}: ${on ? 'shown' : 'hidden'}`}
-                    disabled={saving}
+                    aria-disabled={locked}
+                    aria-label={`${p.name}: ${locked ? 'not in your plan' : on ? 'shown' : 'hidden'}`}
+                    disabled={saving || locked}
                     onClick={() => toggle(p.key)}
-                    className={`group flex cursor-pointer items-center gap-3 rounded-xl border p-3 text-left transition-all disabled:cursor-wait ${
-                      on ? 'border-purple-200 bg-purple-50/50 hover:border-purple-300' : 'border-slate-200 bg-slate-50 hover:border-slate-300'
+                    title={locked ? 'Turned off by Atithi RMS — contact support to turn it on' : undefined}
+                    className={`group flex items-center gap-3 rounded-xl border p-3 text-left transition-all ${
+                      locked
+                        ? 'cursor-not-allowed border-dashed border-slate-200 bg-slate-50/60 opacity-70'
+                        : on
+                        ? 'cursor-pointer border-purple-200 bg-purple-50/50 hover:border-purple-300 disabled:cursor-wait'
+                        : 'cursor-pointer border-slate-200 bg-slate-50 hover:border-slate-300 disabled:cursor-wait'
                     }`}
                   >
                     <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors ${on ? 'bg-white text-purple-600 ring-1 ring-purple-100' : 'bg-slate-200/70 text-slate-400'}`}>
@@ -443,11 +468,17 @@ function SidebarMenuSettings() {
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className={`block truncate text-sm font-bold ${on ? 'text-slate-900' : 'text-slate-400 line-through decoration-slate-300'}`}>{p.name}</span>
-                      <span className="block truncate text-[11px] text-slate-500">{p.info} · {usedBy(p.key).join(', ')}</span>
+                      <span className="block truncate text-[11px] text-slate-500">
+                        {locked ? 'Not in your plan · turned off by Atithi RMS' : `${p.info} · ${usedBy(p.key).join(', ')}`}
+                      </span>
                     </span>
-                    <span className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors ${on ? 'bg-purple-600' : 'bg-slate-300'}`}>
-                      <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${on ? 'translate-x-5' : 'translate-x-1'}`} />
-                    </span>
+                    {locked ? (
+                      <span className="shrink-0 rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Locked</span>
+                    ) : (
+                      <span className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full transition-colors ${on ? 'bg-purple-600' : 'bg-slate-300'}`}>
+                        <span className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${on ? 'translate-x-5' : 'translate-x-1'}`} />
+                      </span>
+                    )}
                   </button>
                 );
               })}

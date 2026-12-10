@@ -14,6 +14,8 @@ const restaurantFeaturesSchema = new mongoose.Schema(
     kitchenAlerts: { type: Boolean, default: false },
     // 📦 ON → a PAID bill takes its Beverage / Other items (drinks, cigarettes…) out of Stock. Food never.
     autoStock: { type: Boolean, default: false },
+    // 🛡️ Pages the SUPER ADMIN switched OFF for this restaurant (the restaurant cannot turn them back on)
+    adminDisabledPages: { type: [String], default: [] },
     // 🧭 SIDEBAR MENU: pages switched OFF for this restaurant (hidden from everyone). Empty = show all.
     hiddenPages: { type: [String], default: [] },
     // 🎨 COLOR THEME: this restaurant's main color, e.g. "#2563eb". "" = normal purple.

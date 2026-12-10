@@ -28,6 +28,7 @@ import {
   History
 } from 'lucide-react';
 import ActivityLog from './ActivityLog'; // 📋 open / close log, IP, money collected
+import AdminPageAccess from './AdminPageAccess'; // 🛡️ which pages each restaurant may use
 
 // ============================================================
 // TYPES
@@ -1210,6 +1211,16 @@ export default function AdminDashboard({ user, lang, onLogout }: AdminDashboardP
                 <XCircle className="h-6 w-6 text-slate-500" />
               </button>
             </div>
+
+            {/* 🛡️ Pages & features this restaurant may use */}
+            {(() => {
+              const resto = Restaurants.find((r) => (r.restaurantName || r.RESTAURANTName || '') === selectedRESTAURANT);
+              return resto && resto.id && !isAdminAccount(resto) ? (
+                <div key={resto.id}>
+                  <AdminPageAccess restaurantId={resto.id} restaurantName={selectedRESTAURANT} />
+                </div>
+              ) : null;
+            })()}
 
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
 
