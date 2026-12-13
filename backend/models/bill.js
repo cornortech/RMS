@@ -159,6 +159,10 @@ const restaurantBillingSchema = mongoose.Schema({
 });
 
 restaurantBillingSchema.index({ restaurantId: 1, createdAt: -1 });
+// ⚡ fast loading: unpaid lists, paid-date windows, infinite scroll
+restaurantBillingSchema.index({ restaurantId: 1, paymentMethod: 1 });
+restaurantBillingSchema.index({ restaurantId: 1, paidAt: -1 });
+restaurantBillingSchema.index({ restaurantId: 1, _id: -1 });
 // The same bill number can never be used twice in one restaurant's fiscal year
 restaurantBillingSchema.index(
     { restaurantId: 1, fiscalYear: 1, billNumber: 1 },

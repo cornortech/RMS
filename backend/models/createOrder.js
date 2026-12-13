@@ -82,5 +82,9 @@ const createOrderSchema = mongoose.Schema({
 });
 
 createOrderSchema.index({ restaurantId: 1, createdAt: -1 });
+// ⚡ fast loading: open orders + infinite scroll
+createOrderSchema.index({ restaurantId: 1, updatedAt: -1 });
+createOrderSchema.index({ restaurantId: 1, paymentStatus: 1 });
+createOrderSchema.index({ restaurantId: 1, _id: -1 });
 const Order = mongoose.model("RestaurantOrder", createOrderSchema);
 module.exports = Order;

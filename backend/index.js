@@ -946,7 +946,54 @@ app.get("/api/orders", requireAuth, async (req, res) => {
         const restaurantId = req.auth.restaurantId;
         const filter = req.auth.isAdmin ? {} : { restaurantId };
 
-        const dbItems = await Order.find(filter).sort({ createdAt: -1 });
+        // ⚡ FAST LOADING (all optional — without them the full list is sent like before)
+        //   ?active=1 → only orders still open (not paid / refunded / cancelled) + any changed in the last 24 hours
+        //   ?status=Pending|Preparing|...  ?search=text (name, table or 4-letter ticket)
+        //   ?limit=20&before=<last order id> → a few at a time (infinite scroll)
+        //   ?counts=1 → also send the numbers for the Orders page cards and tabs
+        const q = req.query;
+        const scope = { ...filter };
+        if (q.active === "1") {
+            filter.$or = [
+                { paymentStatus: mongoose.trusted({ $nin: ["Paid", "Refunded"] }), orderStatus: mongoose.trusted({ $ne: "Cancelled" }) },
+                { updatedAt: mongoose.trusted({ $gte: new Date(Date.now() - 24 * 3600000) }) },
+            ];
+        }
+        const STATUSES = ["Pending", "Served", "Preparing", "Ready", "Completed", "Cancelled"];
+        if (STATUSES.includes(q.status)) filter.orderStatus = q.status;
+        if (typeof q.search === "string" && q.search.trim()) {
+            const s = q.search.trim().toLowerCase().slice(0, 60);
+            const light = await Order.find(filter).select("_id customerName tableNumber").lean();
+            const ids = light
+                .filter((o) =>
+                    String(o.customerName || "").toLowerCase().includes(s) ||
+                    String(o.tableNumber ?? "").toLowerCase().includes(s) ||
+                    String(o._id).slice(-4).toLowerCase().includes(s))
+                .map((o) => o._id);
+            filter._id = mongoose.trusted({ $in: ids });
+        }
+        const limit = Math.min(parseInt(q.limit, 10) || 0, 300);
+        if (limit > 0 && mongoose.isValidObjectId(q.before)) {
+            const lt = new mongoose.Types.ObjectId(String(q.before));
+            filter._id = mongoose.trusted(filter._id ? { $in: filter._id.$in.filter((id) => String(id) < String(lt)) } : { $lt: lt });
+        }
+
+        let counts;
+        if (q.counts === "1") {
+            const rows = await Order.find(scope).select("orderStatus paymentStatus totalAmount").lean();
+            counts = { All: rows.length, active: 0, unpaidValue: 0 };
+            rows.forEach((o) => {
+                counts[o.orderStatus] = (counts[o.orderStatus] || 0) + 1;
+                if (!["Served", "Completed", "Cancelled"].includes(o.orderStatus)) counts.active += 1;
+                if (o.paymentStatus === "Unpaid" && o.orderStatus !== "Cancelled") counts.unpaidValue += Number(o.totalAmount) || 0;
+            });
+        }
+
+        let dbItems = limit > 0
+            ? await Order.find(filter).sort({ _id: -1 }).limit(limit + 1)
+            : await Order.find(filter).sort({ createdAt: -1 });
+        const hasMore = limit > 0 && dbItems.length > limit;
+        if (hasMore) dbItems = dbItems.slice(0, limit);
 
         const items = dbItems.map(item => ({
             id: item._id,
@@ -968,13 +1015,16 @@ app.get("/api/orders", requireAuth, async (req, res) => {
             totalAmount: item.totalAmount,
             orderStatus: item.orderStatus,
             paymentStatus: item.paymentStatus,
-            createdAt: item.createdAt || new Date().toISOString()
+            createdAt: item.createdAt || new Date().toISOString(),
+            updatedAt: item.updatedAt || item.createdAt || null
         }));
 
         return res.status(200).json({
             success: true,
             count: items.length,
-            data: items
+            data: items,
+            hasMore,
+            ...(counts ? { counts } : {})
         });
     } catch (error) {
         console.error("🔴 Backend fetch failed:", error);
@@ -1411,7 +1461,77 @@ app.get("/api/bills", requireAuth, async (req, res) => {
         // with ?includeCancelled=1 so it can show them with their credit note.
         if (req.query.includeCancelled !== "1") filter.status = mongoose.trusted({ $ne: "Cancelled" });
 
-        const dbBills = await Bill.find(filter).sort({ createdAt: -1 });
+        // ⚡ FAST LOADING (all optional — without them the full list is sent like before)
+        //   ?pay=Pending  or  ?pay=Delivery,Pending → only those bills
+        //   ?paidFrom=ISO&paidTo=ISO       → only bills paid in that time
+        //   ?status=active|cancelled|edited and ?search=text  (Billing & VAT Audit)
+        //   ?limit=20&before=<last bill id> → a few at a time (infinite scroll)
+        //   ?counts=1 → also send how many bills are all / cancelled / changed
+        //   ?summary=1 → only totals for Total Sales (count, money, days, first sale)
+        const q = req.query;
+        const scope = req.auth.isAdmin ? {} : { restaurantId };
+        const and = [];
+        const payList = String(q.pay || "").split(",").filter((p) => p === "Pending" || p === "Delivery");
+        if (payList.length) filter.paymentMethod = payList.length === 1 ? payList[0] : mongoose.trusted({ $in: payList });
+        if (q.status === "cancelled") filter.status = "Cancelled";
+        else if (q.status === "active") filter.status = mongoose.trusted({ $ne: "Cancelled" });
+        else if (q.status === "edited") filter["edits.0"] = mongoose.trusted({ $exists: true });
+        const paidRange = {};
+        if (q.paidFrom && !isNaN(Date.parse(q.paidFrom))) paidRange.$gte = new Date(q.paidFrom);
+        if (q.paidTo && !isNaN(Date.parse(q.paidTo))) paidRange.$lt = new Date(q.paidTo);
+        const paidMethod = mongoose.trusted({ $nin: [...UNPAID_METHODS, null, ""] });
+        if (Object.keys(paidRange).length) {
+            and.push({ $or: [
+                { paidAt: mongoose.trusted(paidRange) },
+                { paidAt: null, paymentMethod: paidMethod, date: mongoose.trusted(paidRange) }, // old bills
+            ] });
+        }
+        if (typeof q.search === "string" && q.search.trim()) {
+            const rx = new RegExp(escapeRx(q.search.trim().slice(0, 60)), "i");
+            and.push({ $or: [{ invoiceNo: rx }, { billTo: rx }, { creditNoteNo: rx }, { riderName: rx }] });
+        }
+
+        if (q.summary === "1") {
+            and.push({ $or: [{ paidAt: mongoose.trusted({ $ne: null }) }, { paymentMethod: paidMethod }] });
+            const rows = await Bill.find({ ...filter, ...(and.length ? { $and: and } : {}) })
+                .select("paidAt date grandTotal").lean();
+            const tz = Number.isFinite(Number(q.tz)) ? Number(q.tz) : -345; // minutes, like getTimezoneOffset()
+            const days = new Set();
+            let total = 0, first = null;
+            rows.forEach((b) => {
+                const t = new Date(b.paidAt || b.date).getTime();
+                if (!Number.isFinite(t)) return;
+                total += Number(b.grandTotal) || 0;
+                if (first === null || t < first) first = t;
+                days.add(new Date(t - tz * 60000 - 5 * 3600000).toISOString().slice(0, 10)); // day starts 5 AM
+            });
+            return res.status(200).json({
+                success: true,
+                summary: { count: rows.length, total, days: days.size, firstPaidAt: first ? new Date(first) : null },
+            });
+        }
+
+        const limit = Math.min(parseInt(q.limit, 10) || 0, 300);
+        if (limit > 0 && mongoose.isValidObjectId(q.before)) {
+            filter._id = mongoose.trusted({ $lt: new mongoose.Types.ObjectId(String(q.before)) });
+        }
+        if (and.length) filter.$and = and;
+
+        let counts;
+        if (q.counts === "1") {
+            const [all, cancelled, edited] = await Promise.all([
+                Bill.countDocuments(scope),
+                Bill.countDocuments({ ...scope, status: "Cancelled" }),
+                Bill.countDocuments({ ...scope, "edits.0": mongoose.trusted({ $exists: true }) }),
+            ]);
+            counts = { all, cancelled, edited };
+        }
+
+        let dbBills = limit > 0
+            ? await Bill.find(filter).sort({ _id: -1 }).limit(limit + 1)
+            : await Bill.find(filter).sort({ createdAt: -1 });
+        const hasMore = limit > 0 && dbBills.length > limit;
+        if (hasMore) dbBills = dbBills.slice(0, limit);
 
         const bills = dbBills.map(bill => ({
             id: bill._id,
@@ -1466,7 +1586,9 @@ app.get("/api/bills", requireAuth, async (req, res) => {
         return res.status(200).json({
             success: true,
             count: bills.length,
-            data: bills
+            data: bills,
+            hasMore,
+            ...(counts ? { counts } : {})
         });
     } catch (error) {
         console.error("🔴 Backend bills fetch failed:", error);
