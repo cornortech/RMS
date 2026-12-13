@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLiveRefresh, quietReload } from '../utils/liveSync'; // 🔄 live updates (no F5)
+import { useShowMore, LoadMoreSpot } from '../utils/infiniteScroll'; // ⚡ draw 24 items at a time
 import {
   Database,
   Search,
@@ -379,6 +380,8 @@ export default function MenuManager({ lang, currentUserRole }: MenuManagerProps)
     else sorted.sort((a, b) => Number(b.price) - Number(a.price));
     return sorted;
   }, [searchQuery, selectedCategory, statusFilter, sortBy, menuItems]);
+  // ⚡ Draw 24 items first (pictures load only for these), more when you scroll down
+  const shownMenu = useShowMore(filteredMenuItems, 24, `${searchQuery}|${selectedCategory}|${statusFilter}|${sortBy}|${view}`);
 
   const hasFilters = searchQuery.trim() !== '' || selectedCategory !== 'All' || statusFilter !== 'All';
   const clearFilters = () => {
@@ -1060,7 +1063,7 @@ export default function MenuManager({ lang, currentUserRole }: MenuManagerProps)
           ) : view === 'grid' ? (
             /* ---- GRID VIEW ---- */
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2" id="menu-table-body">
-              {filteredMenuItems.map((item, i) => {
+              {shownMenu.visible.map((item, i) => {
                 const combo = isComboItem(item);
                 const cat = getCat(combo ? COMBO : item.category);
                 const selected = selectedMenuItem?._id === item._id;
@@ -1173,6 +1176,7 @@ export default function MenuManager({ lang, currentUserRole }: MenuManagerProps)
                   </div>
                 );
               })}
+              {shownMenu.hasMore && <LoadMoreSpot spotRef={shownMenu.spotRef} onClick={shownMenu.showAll} />}
             </div>
           ) : (
             /* ---- LIST VIEW ---- */
@@ -1189,7 +1193,7 @@ export default function MenuManager({ lang, currentUserRole }: MenuManagerProps)
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
-                  {filteredMenuItems.map((item) => {
+                  {shownMenu.visible.map((item) => {
                     const combo = isComboItem(item);
                     const cat = getCat(combo ? COMBO : item.category);
                     const lines = item.comboItems || [];
@@ -1238,6 +1242,7 @@ export default function MenuManager({ lang, currentUserRole }: MenuManagerProps)
                       </tr>
                     );
                   })}
+                  {shownMenu.hasMore && <LoadMoreSpot spotRef={shownMenu.spotRef} onClick={shownMenu.showAll} colSpan={6} />}
                 </tbody>
               </table>
             </div>

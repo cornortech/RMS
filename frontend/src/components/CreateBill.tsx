@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useLiveRefresh } from '../utils/liveSync'; // 🔄 live updates (no F5)
+import { useShowMore, LoadMoreSpot } from '../utils/infiniteScroll'; // ⚡ show 15 at a time
 import { createPortal } from 'react-dom';
 import BillQR, { WalletId } from './BillQR';
 import {
@@ -1962,10 +1963,8 @@ export default function CreateBill({
     setError('');
     setLoading(true);
     try {
-      const url = restaurantId
-        ? `${ORDERS_URL}?restaurantId=${encodeURIComponent(restaurantId)}`
-        : ORDERS_URL;
-      const res = await fetch(url);
+      // ⚡ Only open orders are downloaded (not every order ever made)
+      const res = await fetch(`${ORDERS_URL}?active=1`);
       const result = await res.json();
       if (!res.ok || !result.success) {
         throw new Error(result.message || 'Failed to load orders.');
@@ -1996,10 +1995,8 @@ export default function CreateBill({
   const fetchPendingCustomers = useCallback(async () => {
     setPendingLoading(true);
     try {
-      const url = restaurantId
-        ? `${BILLS_URL}?restaurantId=${encodeURIComponent(restaurantId)}`
-        : BILLS_URL;
-      const res = await fetch(url);
+      // ⚡ Only Pending bills are downloaded
+      const res = await fetch(`${BILLS_URL}?pay=Pending`);
       const result = await res.json();
       if (!res.ok || !result.success) throw new Error(result.message || 'Failed to load pending customers.');
 
@@ -2093,6 +2090,8 @@ export default function CreateBill({
     if (sortMode === 'highest') list.sort((a, b) => orderTotalFromItems(b) - orderTotalFromItems(a));
     return list;
   }, [servedOrders, search, sortMode, waitFilter]);
+  // ⚡ Draw 15 orders first, more when you scroll down
+  const shownOrders = useShowMore(visibleOrders, 15, `${search}|${sortMode}|${waitFilter}`);
 
   // ---------- Overview stats ----------
   const stats = useMemo(() => {
@@ -2905,9 +2904,10 @@ export default function CreateBill({
           </div>
         ) : (
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-            {visibleOrders.map((order, i) => (
+            {shownOrders.visible.map((order, i) => (
               <ServedOrderCard key={order._id} order={order} index={i} lang={lang} onSelect={handleSelectOrder} />
             ))}
+            {shownOrders.hasMore && <LoadMoreSpot spotRef={shownOrders.spotRef} onClick={shownOrders.showAll} />}
           </div>
         )}
       </section>

@@ -204,24 +204,104 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
     return { currentRestaurantId: null, currentRestaurantIdAlt: null, restaurantName: null };
   }, [restaurantId]);
 
-  const fetchOrders = async () => {
-    if (!quietReload()) setLoading(true);
-    setError(null);
+  // ⚡ Only the last 10 days of sales are loaded at first; older days load when you scroll down.
+  //    The cards on top (total sales, orders, days) come from the server for ALL days.
+  const WINDOW_DAYS = 10;
+  const [loadedFrom, setLoadedFrom] = useState<Date | null>(null); // oldest day loaded so far
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [summary, setSummary] = useState<{ count: number; total: number; days: number; firstPaidAt: string | null } | null>(null);
+  const loadReq = React.useRef(0);
+
+  // Start (5 AM) of the business day `daysBack` days ago
+  const dayStart = (daysBack: number) => {
+    const d = new Date();
+    if (d.getHours() < 5) d.setDate(d.getDate() - 1);
+    d.setHours(5, 0, 0, 0);
+    d.setDate(d.getDate() - daysBack);
+    return d;
+  };
+
+  // Bills paid between `from` and `to` (no `to` = until now)
+  const fetchWindow = async (from: Date, to?: Date) => {
+    const q = `paidFrom=${encodeURIComponent(from.toISOString())}${to ? `&paidTo=${encodeURIComponent(to.toISOString())}` : ""}`;
+    const res = await fetch(`${API_BASE_URL}/bills?${q}`); // 💰 paid bills (not orders)
+    const data = await res.json();
+    if (!res.ok || !data.success) throw new Error(data.message || "Failed to fetch orders.");
+    return billsToSales(data.data || []);
+  };
+
+  const fetchSummary = async () => {
     try {
-      const res = await fetch(`${API_BASE_URL}/bills`); // 💰 paid bills (not orders)
+      const res = await fetch(`${API_BASE_URL}/bills?summary=1&tz=${new Date().getTimezoneOffset()}`);
       const data = await res.json();
-      if (data.success) {
-        setOrders(billsToSales(data.data || []));
-      } else {
-        setError(data.message || tr("Failed to fetch orders.", "अर्डर ल्याउन सकिएन।"));
-      }
+      if (res.ok && data.success && data.summary) setSummary(data.summary);
+    } catch {
+      /* cards then use the loaded days */
+    }
+  };
+
+  const fetchOrders = async () => {
+    const quiet = quietReload();
+    if (!quiet) setLoading(true);
+    setError(null);
+    const req = ++loadReq.current;
+    try {
+      // a live refresh keeps the older days you already scrolled to
+      const first = dayStart(WINDOW_DAYS - 1);
+      const from = quiet && loadedFrom && loadedFrom < first ? loadedFrom : first;
+      const [list] = await Promise.all([fetchWindow(from), fetchSummary()]);
+      if (req !== loadReq.current) return;
+      setOrders(list);
+      setLoadedFrom(from);
     } catch (err) {
       console.error("Fetch orders error:", err);
-      setError(tr("Error fetching orders data.", "अर्डर डेटा ल्याउँदा त्रुटि भयो।"));
+      if (req === loadReq.current) setError(tr("Error fetching orders data.", "अर्डर डेटा ल्याउँदा त्रुटि भयो।"));
     } finally {
       setLoading(false);
     }
   };
+
+  const hasMore = !!(summary?.firstPaidAt && loadedFrom && new Date(summary.firstPaidAt) < loadedFrom);
+
+  const loadOlder = async () => {
+    if (loadingMore || !loadedFrom || !hasMore) return;
+    setLoadingMore(true);
+    const req = loadReq.current;
+    try {
+      const firstSale = summary?.firstPaidAt ? new Date(summary.firstPaidAt) : null;
+      let to = loadedFrom;
+      let from = loadedFrom;
+      let found: Order[] = [];
+      // skip days with no sales (up to about 4 months per scroll)
+      for (let step = 0; step < 12 && found.length === 0; step++) {
+        from = new Date(to);
+        from.setDate(from.getDate() - WINDOW_DAYS);
+        found = await fetchWindow(from, to);
+        to = from;
+        if (!firstSale || firstSale >= from) break;
+      }
+      if (req !== loadReq.current) return;
+      setOrders((prev) => {
+        const seen = new Set(prev.map((o) => o._id));
+        return [...prev, ...found.filter((o) => !seen.has(o._id))];
+      });
+      setLoadedFrom(from);
+    } catch {
+      /* try again on the next scroll */
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+
+  // Load older days when the bottom of the table comes into view
+  const [moreSpot, setMoreSpot] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!moreSpot || !hasMore || loadingMore || typeof IntersectionObserver === "undefined") return;
+    const io = new IntersectionObserver((e) => e.some((x) => x.isIntersecting) && loadOlder(), { rootMargin: "400px 0px" });
+    io.observe(moreSpot);
+    return () => io.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [moreSpot, hasMore, loadingMore, loadedFrom]);
 
   useEffect(() => {
     fetchOrders();
@@ -325,12 +405,17 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
 
   const totalOrdersCount = ordersForSelectedDate.length;
 
-  const totalRevenueAllTime = useMemo(() => dailySummaries.reduce((sum, day) => sum + day.totalAmount, 0), [dailySummaries]);
+  // Cards show ALL days (from the server), not only the loaded days
+  const totalRevenueAllTime = useMemo(
+    () => (summary ? summary.total : dailySummaries.reduce((sum, day) => sum + day.totalAmount, 0)),
+    [dailySummaries, summary]
+  );
 
   const totalCompletedOrdersCount = useMemo(
-    () => dailySummaries.reduce((sum, day) => sum + day.orderCount, 0),
-    [dailySummaries]
+    () => (summary ? summary.count : dailySummaries.reduce((sum, day) => sum + day.orderCount, 0)),
+    [dailySummaries, summary]
   );
+  const totalDaysCount = summary ? summary.days : dailySummaries.length;
 
   // ==========================================
   // EXCEL: one day (items + orders sheets)
@@ -433,13 +518,26 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
   // EXCEL: all days summary
   // ==========================================
   const downloadAllExcel = async () => {
-    if (dailySummaries.length === 0) return;
+    if (totalCompletedOrdersCount === 0) return;
     setExporting("all");
     setExportError(null);
     try {
       const XLSX: any = await import("xlsx");
 
-      const days = [...dailySummaries].sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      // ⚡ The page loads only some days, so ALL sales are downloaded only for this file
+      const res = await fetch(`${API_BASE_URL}/bills`);
+      const json = await res.json();
+      if (!res.ok || !json.success) throw new Error(json.message || "Could not load sales.");
+      const map: Record<string, { date: string; totalAmount: number; orderCount: number }> = {};
+      billsToSales(json.data || []).forEach((o) => {
+        const k = formatDate(o.createdAt);
+        if (!map[k]) map[k] = { date: k, totalAmount: 0, orderCount: 0 };
+        map[k].totalAmount += Number(o.totalAmount) || 0;
+        map[k].orderCount += 1;
+      });
+      const days = Object.values(map).sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+      const allOrders = days.reduce((sum, d) => sum + d.orderCount, 0);
+      const allTotal = days.reduce((sum, d) => sum + d.totalAmount, 0);
 
       const rows: (string | number)[][] = [
         [restaurantName ? restaurantName.toUpperCase() : "SALES SUMMARY"],
@@ -455,7 +553,7 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
           d.totalAmount,
         ]),
         [],
-        ["", "TOTAL", "", totalCompletedOrdersCount, totalRevenueAllTime],
+        ["", "TOTAL", "", allOrders, allTotal],
       ];
 
       const ws = XLSX.utils.aoa_to_sheet(rows);
@@ -619,7 +717,7 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
             <p className="mb-1 text-[11px] font-black uppercase tracking-wider text-indigo-800/80">
               {tr("Active Summary Days", "कारोबार भएका दिन")}
             </p>
-            <p className="text-3xl font-black tracking-tight text-slate-900">{dailySummaries.length}</p>
+            <p className="text-3xl font-black tracking-tight text-slate-900">{totalDaysCount}</p>
             <div className="mt-4 flex items-center gap-1.5 text-xs font-bold text-indigo-700">
               <span>{tr("Recorded business dates", "रेकर्ड भएका मितिहरू")}</span>
               <ArrowRight className="h-3.5 w-3.5" />
@@ -732,6 +830,19 @@ const TotalOrder: React.FC<TotalOrderProps> = ({ restaurantId }) => {
                 )}
               </tbody>
             </table>
+            {hasMore && (
+              <div ref={setMoreSpot} className="flex justify-center py-4">
+                <button
+                  type="button"
+                  onClick={loadOlder}
+                  disabled={loadingMore}
+                  className="inline-flex cursor-pointer items-center gap-2 rounded-xl px-4 py-2 text-xs font-bold text-slate-500 hover:text-purple-700"
+                >
+                  {loadingMore && <Loader2 className="h-4 w-4 animate-spin" />}
+                  {loadingMore ? tr("Loading older days…", "पुराना दिन लोड हुँदैछ…") : tr("Scroll for older days", "पुराना दिनका लागि तल जानुहोस्")}
+                </button>
+              </div>
+            )}
           </div>
         </div>
 

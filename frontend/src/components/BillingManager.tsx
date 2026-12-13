@@ -1,5 +1,6 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLiveRefresh, quietReload } from '../utils/liveSync'; // 🔄 live updates (no F5)
+import { useScrollEnd, LoadMoreSpot } from '../utils/infiniteScroll'; // ⚡ load 20 at a time
 import { createPortal } from 'react-dom';
 import {
   FileText,
@@ -487,8 +488,34 @@ export default function BillingManager({
   const [viewingBill, setViewingBill] = useState<RawBill | null>(null);
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'cancelled' | 'edited'>('all'); // ❌ / ✏️
 
+  // ⚡ Only 20 bills are loaded at first; more load when you scroll down.
+  //    The tabs and the search ask the server, so they still find every bill.
+  const PAGE = 20;
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [counts, setCounts] = useState<{ all: number; cancelled: number; edited: number } | null>(null);
+  const [todayBills, setTodayBills] = useState<RawBill[]>([]); // bills paid today (for the cards)
+  const listState = useRef({ status: 'all', search: '', loaded: 0, req: 0 });
+  listState.current.status = statusFilter;
+  listState.current.search = searchQuery.trim();
+  listState.current.loaded = bills.length;
+
+  const listQuery = () => {
+    const { status, search } = listState.current;
+    return `&includeCancelled=1${status !== 'all' ? `&status=${status}` : ''}${search ? `&search=${encodeURIComponent(search)}` : ''}`;
+  };
+
+  // Today's business day starts at 5 AM
+  const businessDayStart = () => {
+    const d = new Date();
+    if (d.getHours() < 5) d.setDate(d.getDate() - 1);
+    d.setHours(5, 0, 0, 0);
+    return d;
+  };
+
   const fetchBills = async () => {
-    if (!quietReload()) setBillsLoading(true);
+    const quiet = quietReload();
+    if (!quiet) setBillsLoading(true);
     setBillsError('');
 
     const currentRESTAURANTId = getLoggedInRESTAURANTId();
@@ -505,31 +532,67 @@ export default function BillingManager({
       return;
     }
 
+    const req = ++listState.current.req;
     try {
-      const url = `${BILLS_URL}?restaurantId=${encodeURIComponent(currentRESTAURANTId)}&includeCancelled=1`;
-      const res = await fetch(url);
+      // a live refresh keeps the bills you already scrolled to
+      const want = quiet ? Math.min(Math.max(PAGE, listState.current.loaded), 300) : PAGE;
+      const [res, todayRes] = await Promise.all([
+        fetch(`${BILLS_URL}?limit=${want}&counts=1${listQuery()}`),
+        fetch(`${BILLS_URL}?paidFrom=${encodeURIComponent(businessDayStart().toISOString())}`),
+      ]);
       const result = await res.json();
       if (!res.ok || !result.success) {
         throw new Error(result.message || 'Failed to load billing ledger.');
       }
+      const todayResult = await todayRes.json().catch(() => ({}));
+      if (req !== listState.current.req) return; // a newer search already answered
 
       setBills(result.data || []);
+      setHasMore(!!result.hasMore);
+      if (result.counts) setCounts(result.counts);
+      if (todayRes.ok && todayResult.success) setTodayBills(todayResult.data || []);
     } catch (err: any) {
-      setBillsError(err.message || 'Could not connect to the server.');
+      if (req === listState.current.req) setBillsError(err.message || 'Could not connect to the server.');
     } finally {
       setBillsLoading(false);
     }
   };
 
+  const loadMoreBills = async () => {
+    const last = bills[bills.length - 1];
+    if (loadingMore || !hasMore || !last) return;
+    setLoadingMore(true);
+    const req = listState.current.req;
+    try {
+      const res = await fetch(`${BILLS_URL}?limit=${PAGE}&before=${encodeURIComponent(String(last._id))}${listQuery()}`);
+      const result = await res.json();
+      if (!res.ok || !result.success || req !== listState.current.req) return;
+      const seen = new Set(bills.map((b) => String(b._id)));
+      const fresh = ((result.data || []) as RawBill[]).filter((b) => !seen.has(String(b._id)));
+      setBills((prev) => [...prev, ...fresh]);
+      setHasMore(!!result.hasMore && fresh.length > 0);
+    } catch {
+      /* try again on the next scroll */
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+  const moreSpotRef = useScrollEnd(loadMoreBills, hasMore && !loadingMore && !billsLoading, bills.length);
+
+  // First load + whenever the tab or the search changes (search waits until you stop typing)
   useEffect(() => {
-    fetchBills();
-  }, []);
+    const t = window.setTimeout(() => fetchBills(), searchQuery.trim() ? 350 : 0);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [statusFilter, searchQuery]);
 
   // 🔄 New / cancelled bills show by themselves
   useLiveRefresh(['bills'], fetchBills);
 
-  const cancelledCount = useMemo(() => bills.filter((b) => b.status === 'Cancelled').length, [bills]);
-  const editedCount = useMemo(() => bills.filter((b) => (b.edits || []).length > 0).length, [bills]);
+  // Tab numbers come from the server (all bills, not only the loaded ones)
+  const cancelledCount = useMemo(() => (counts ? counts.cancelled : bills.filter((b) => b.status === 'Cancelled').length), [bills, counts]);
+  const editedCount = useMemo(() => (counts ? counts.edited : bills.filter((b) => (b.edits || []).length > 0).length), [bills, counts]);
+  const allCount = counts ? counts.all : bills.length;
 
   const filteredInvoices = useMemo(() => {
     const byStatus = bills.filter((b) =>
@@ -561,7 +624,7 @@ export default function BillingManager({
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   };
   const todayStr = localDay(new Date());
-  const todaysInvoices = bills.filter(
+  const todaysInvoices = todayBills.filter(
     (inv) => inv.status !== 'Cancelled' && !!inv.paidAt && localDay(new Date(inv.paidAt)) === todayStr
   );
 
@@ -736,8 +799,8 @@ export default function BillingManager({
                 {/* ❌ Cancelled / ✏️ changed bills are easy to find */}
         <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Filter bills">
           {([
-            { id: 'all', label: lang === 'en' ? 'All bills' : 'सबै बिल', n: bills.length, tone: 'violet' },
-            { id: 'active', label: lang === 'en' ? 'Active' : 'सक्रिय', n: bills.length - cancelledCount, tone: 'emerald' },
+            { id: 'all', label: lang === 'en' ? 'All bills' : 'सबै बिल', n: allCount, tone: 'violet' },
+            { id: 'active', label: lang === 'en' ? 'Active' : 'सक्रिय', n: allCount - cancelledCount, tone: 'emerald' },
             { id: 'cancelled', label: lang === 'en' ? 'Cancelled' : 'रद्द', n: cancelledCount, tone: 'rose' },
             { id: 'edited', label: lang === 'en' ? 'Changed' : 'परिवर्तित', n: editedCount, tone: 'amber' },
           ] as const).map((c) => {
@@ -897,6 +960,9 @@ export default function BillingManager({
                     </tr>
                   );
                 })
+              )}
+              {!billsLoading && !billsError && hasMore && (
+                <LoadMoreSpot spotRef={moreSpotRef} loading={loadingMore} onClick={loadMoreBills} colSpan={7} />
               )}
             </tbody>
           </table>

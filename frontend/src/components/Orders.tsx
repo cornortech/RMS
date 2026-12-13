@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useLiveRefresh } from '../utils/liveSync'; // 🔄 live updates (no F5)
+import { useScrollEnd, LoadMoreSpot } from '../utils/infiniteScroll'; // ⚡ load 20 at a time
 import {
   RefreshCw,
   CheckCircle,
@@ -439,33 +440,75 @@ export default function OrdersPage() {
   // ==========================================
   // FETCH ORDERS
   // ==========================================
+  // ⚡ Only 20 orders are loaded at first; more load when you scroll down.
+  //    The status tabs and the search ask the server, so they still find every order.
+  const PAGE = 20;
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [serverCounts, setServerCounts] = useState<Record<string, number> | null>(null);
+  const listState = useRef({ status: 'All', search: '', loaded: 0, req: 0 });
+  listState.current.status = filterStatus;
+  listState.current.search = searchQuery.trim();
+  listState.current.loaded = orders.length;
+
+  const listQuery = () => {
+    const { status, search } = listState.current;
+    return `${status !== 'All' ? `&status=${encodeURIComponent(status)}` : ''}${search ? `&search=${encodeURIComponent(search)}` : ''}`;
+  };
+
   const fetchOrders = async (silent = false) => {
     if (silent) setIsRefreshing(true);
     else setLoading(true);
     setError('');
+    const req = ++listState.current.req;
     try {
-      const url = restaurantId
-        ? `${ORDERS_URL}?restaurantId=${encodeURIComponent(restaurantId)}`
-        : ORDERS_URL;
-      const res = await fetch(url);
+      // a quiet refresh keeps the orders you already scrolled to
+      const want = silent ? Math.min(Math.max(PAGE, listState.current.loaded), 300) : PAGE;
+      const res = await fetch(`${ORDERS_URL}?limit=${want}&counts=1${listQuery()}`);
       const result = await res.json();
       if (!res.ok || !result.success) {
         throw new Error(result.message || 'Failed to load orders.');
       }
+      if (req !== listState.current.req) return; // a newer search already answered
       setOrders(result.data || []);
+      setHasMore(!!result.hasMore);
+      if (result.counts) setServerCounts(result.counts);
       setNow(Date.now());
     } catch (err: any) {
-      setError(err.message || 'Could not connect to the server.');
+      if (req === listState.current.req) setError(err.message || 'Could not connect to the server.');
     } finally {
       setLoading(false);
       setIsRefreshing(false);
     }
   };
 
+  const loadMoreOrders = async () => {
+    const last = orders[orders.length - 1];
+    if (loadingMore || !hasMore || !last) return;
+    setLoadingMore(true);
+    const req = listState.current.req;
+    try {
+      const res = await fetch(`${ORDERS_URL}?limit=${PAGE}&before=${encodeURIComponent(last._id)}${listQuery()}`);
+      const result = await res.json();
+      if (!res.ok || !result.success || req !== listState.current.req) return;
+      const seen = new Set(orders.map((o) => o._id));
+      const fresh = ((result.data || []) as Order[]).filter((o) => !seen.has(o._id));
+      setOrders((prev) => [...prev, ...fresh]);
+      setHasMore(!!result.hasMore && fresh.length > 0);
+    } catch {
+      /* try again on the next scroll */
+    } finally {
+      setLoadingMore(false);
+    }
+  };
+  const moreSpotRef = useScrollEnd(loadMoreOrders, hasMore && !loadingMore && !loading, orders.length);
+
+  // First load + whenever the status tab or the search changes (search waits until you stop typing)
   useEffect(() => {
-    fetchOrders();
+    const t = window.setTimeout(() => fetchOrders(), searchQuery.trim() ? 350 : 0);
+    return () => window.clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [filterStatus, searchQuery]);
 
   // 🔄 New / changed orders show by themselves
   useLiveRefresh(['orders', 'bills'], () => fetchOrders(true));
@@ -802,21 +845,25 @@ export default function OrdersPage() {
     return list;
   }, [orders, filterStatus, searchQuery]);
 
+  // Numbers on the cards and tabs come from the server (all orders, not only the loaded ones)
   const statusCounts = useMemo(() => {
+    if (serverCounts) return serverCounts;
     const counts: Record<string, number> = { All: orders.length };
     orders.forEach((o) => {
       counts[o.orderStatus] = (counts[o.orderStatus] || 0) + 1;
     });
     return counts;
-  }, [orders]);
+  }, [orders, serverCounts]);
 
   const stats = useMemo(() => {
+    if (serverCounts) return { active: serverCounts.active || 0, unpaidValue: serverCounts.unpaidValue || 0 };
     const active = orders.filter((o) => !FINISHED_STATUSES.includes(o.orderStatus));
     const unpaidValue = orders
       .filter((o) => o.paymentStatus === 'Unpaid' && o.orderStatus !== 'Cancelled')
       .reduce((s, o) => s + (Number(o.totalAmount) || 0), 0);
     return { active: active.length, unpaidValue };
-  }, [orders]);
+  }, [orders, serverCounts]);
+  const noOrdersAtAll = (statusCounts.All || 0) === 0 && orders.length === 0;
 
   const filterTabs = ['All', 'Pending', 'Preparing', 'Ready', 'Served', 'Completed', 'Cancelled'];
 
@@ -997,17 +1044,17 @@ export default function OrdersPage() {
       ) : filteredOrders.length === 0 ? (
         <div className="rounded-2xl border-2 border-dashed border-purple-200/70 bg-white/60 px-6 py-16 text-center">
           <div className="mx-auto mb-4 flex h-16 w-16 items-center justify-center rounded-2xl bg-purple-50 text-purple-500">
-            {orders.length === 0 ? <Receipt className="h-8 w-8" /> : <Search className="h-8 w-8" />}
+            {noOrdersAtAll ? <Receipt className="h-8 w-8" /> : <Search className="h-8 w-8" />}
           </div>
           <h3 className="text-lg font-bold text-slate-900">
-            {orders.length === 0 ? 'No orders yet' : 'No orders match'}
+            {noOrdersAtAll ? 'No orders yet' : 'No orders match'}
           </h3>
           <p className="mx-auto mt-1 max-w-sm text-sm text-slate-500">
-            {orders.length === 0
+            {noOrdersAtAll
               ? 'New orders appear here as soon as they are placed.'
               : 'Try another name, table or status.'}
           </p>
-          {orders.length > 0 && (
+          {!noOrdersAtAll && (
             <button
               onClick={() => {
                 setSearchQuery('');
@@ -1250,6 +1297,7 @@ export default function OrdersPage() {
               </article>
             );
           })}
+          {hasMore && <LoadMoreSpot spotRef={moreSpotRef} loading={loadingMore} onClick={loadMoreOrders} />}
         </div>
       )}
 

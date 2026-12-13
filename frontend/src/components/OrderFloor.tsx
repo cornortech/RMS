@@ -145,7 +145,7 @@ export default function OrderFloor({ lang = 'en' as Lang }: { lang?: Lang }) {
     if (!quietReload()) setLoading(true);
     try {
       const q = restaurantId ? `?restaurantId=${encodeURIComponent(restaurantId)}` : '';
-      const [tRes, oRes] = await Promise.all([fetch(`${TABLES_URL}${q}`), fetch(`${ORDERS_URL}${q}`)]);
+      const [tRes, oRes] = await Promise.all([fetch(`${TABLES_URL}${q}`), fetch(`${ORDERS_URL}?active=1`)]); // ⚡ only open orders
       const tJson = await tRes.json().catch(() => ({}));
       const oJson = await oRes.json().catch(() => ({}));
       if (!tRes.ok || tJson.success === false) throw new Error(tJson.message || 'Could not load tables.');

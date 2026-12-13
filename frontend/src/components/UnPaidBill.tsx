@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useLiveRefresh } from '../utils/liveSync'; // 🔄 live updates (no F5)
+import { useShowMore, LoadMoreSpot } from '../utils/infiniteScroll'; // ⚡ show 15 at a time
 import { createPortal } from 'react-dom';
 import {
   Receipt, Users, Hash, CheckCircle2, X, Printer, Loader2,
@@ -2013,7 +2014,9 @@ export default function UnpaidBill({ lang = 'en' as Lang, mode = 'Pending' }: { 
     setError('');
     setLoading(true);
     try {
-      const url = restaurantId ? `${BILLS_URL}?restaurantId=${encodeURIComponent(restaurantId)}` : BILLS_URL;
+      // ⚡ Only unpaid bills are downloaded (not every bill ever made).
+      //    Delivery page also needs Pending bills for "Move to Pending".
+      const url = `${BILLS_URL}?pay=${isDeliveryMode ? 'Delivery,Pending' : 'Pending'}`;
       const res = await fetch(url);
       const result = await res.json();
       if (!res.ok || !result.success) {
@@ -2025,7 +2028,7 @@ export default function UnpaidBill({ lang = 'en' as Lang, mode = 'Pending' }: { 
     } finally {
       setLoading(false);
     }
-  }, [restaurantId]);
+  }, [restaurantId, isDeliveryMode]);
 
   useEffect(() => {
     fetchBills();
@@ -2055,6 +2058,9 @@ export default function UnpaidBill({ lang = 'en' as Lang, mode = 'Pending' }: { 
     if (sortMode === 'highest') sorted.sort((a, b) => b.grandTotal - a.grandTotal);
     return sorted;
   }, [groupedPending, search, sortMode]);
+
+  // ⚡ Draw 15 customers first, more when you scroll down
+  const shownGroups = useShowMore(visibleGroups, 15, `${search}|${sortMode}|${mode}`);
 
   const selectedGroup = useMemo(
     () => groupedPending.find((g) => g.key === selectedKey) || null,
@@ -2745,7 +2751,10 @@ export default function UnpaidBill({ lang = 'en' as Lang, mode = 'Pending' }: { 
             </button>
           </div>
         ) : (
-                   <PendingCustomersTable groups={visibleGroups} onSelect={handleSelectGroup} lang={lang} />
+          <>
+            <PendingCustomersTable groups={shownGroups.visible} onSelect={handleSelectGroup} lang={lang} />
+            {shownGroups.hasMore && <LoadMoreSpot spotRef={shownGroups.spotRef} onClick={shownGroups.showAll} />}
+          </>
         )}
       </section>
 

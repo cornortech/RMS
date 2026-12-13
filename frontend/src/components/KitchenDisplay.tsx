@@ -1218,8 +1218,7 @@ export default function KitchenDisplay() {
 
   const fetchOrders = useCallback(async () => {
     try {
-      const url = restaurantId ? `${ORDERS_URL}?restaurantId=${encodeURIComponent(restaurantId)}` : ORDERS_URL;
-      const res = await fetch(url);
+      const res = await fetch(`${ORDERS_URL}?active=1`); // ⚡ only open orders (not every order ever made)
       const result = await res.json();
       if (!res.ok || !result.success) throw new Error(result.message || 'Failed to load orders.');
 
