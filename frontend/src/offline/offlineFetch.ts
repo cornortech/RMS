@@ -30,7 +30,7 @@ const NEVER_OFFLINE = /^\/api\/(auth\/|staff\/login|public\/|delivery\/)/;
 // Pages to pre-load into the local cache while online
 const WARM_PATHS = ['/api/menu', '/api/tables', '/api/orders', '/api/bills', '/api/loyalty'];
 
-const GET_TIMEOUT_MS = 8000;    // if a GET takes longer and we have a saved copy, use the copy
+const GET_TIMEOUT_MS = 20000;    // if a GET takes longer and we have a saved copy, use the copy
 const WRITE_TIMEOUT_MS = 15000; // if a write takes longer, save it offline (the unique key prevents duplicates)
 const SYNC_EVERY_MS = 15000;
 const WARM_EVERY_MS = 5 * 60 * 1000;
